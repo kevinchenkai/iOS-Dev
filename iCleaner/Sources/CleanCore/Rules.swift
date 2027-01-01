@@ -174,7 +174,7 @@ public enum RuleCatalog {
         CleanRule(
             .yourCall, "tencent-docs-user-cache", "腾讯文档账号缓存", root: "Library/Application Support/TDAppDesktop/users",
             apps: ["TencentDocs.app"], note: "只含网页缓存，不动离线数据；下次打开会重新下载",
-            selector: .nested(parent: { !$0.isEmpty && $0.allSatisfy(\.isNumber) }, matching: isWebCache)
+            selector: .nested(parent: { !$0.isEmpty && $0.allSatisfy { $0.isASCII && $0.isNumber } }, matching: isWebCache)
         ),
         CleanRule(
             .yourCall, "gradle-in-use", "Gradle 当前缓存", root: ".gradle",
@@ -193,7 +193,7 @@ public enum RuleCatalog {
         CleanRule(
             .yourCall, "npx-cache", "npx 缓存", root: ".npm/_npx",
             minIdleHours: 24, tools: [.npm], note: "MCP 服务等工具的安装副本；正在运行的会跳过，其余下次启动时重新下载",
-            selector: .children(kinds: [.directory], listsOthers: true) { $0.count == 16 && $0.allSatisfy(\.isHexDigit) }
+            selector: .children(kinds: [.directory], listsOthers: true) { $0.count == 16 && isHexadecimal($0) }
         ),
         CleanRule(
             .yourCall, "baidu-update", "百度网盘更新包", root: "Library/Application Support/Caches/baidunetdisk-updater/pending",
@@ -233,7 +233,7 @@ public enum RuleCatalog {
         CleanRule(
             .yourCall, "shipit-" + id, name + " 更新包", root: "Library/Caches/\(bundleID).ShipIt",
             minIdleHours: 24, apps: [app, "ShipIt"], note: updateNote,
-            selector: .children(kinds: [.directory], listsOthers: false) { $0.hasPrefix("update.") }
+            selector: .children(kinds: [.directory], listsOthers: false) { $0.hasPrefix("update.") && $0.count > "update.".count }
         )
     }
 
@@ -273,7 +273,7 @@ public enum RuleCatalog {
     @Sendable private static func isHomebrewDownload(_ name: String) -> Bool {
         guard let separator = name.range(of: "--") else { return false }
         let hash = name[..<separator.lowerBound]
-        return hash.count == 64 && hash.allSatisfy(\.isHexDigit)
+        return hash.count == 64 && isHexadecimal(hash)
             && separator.upperBound < name.endIndex && !normalizedName(name).hasSuffix(".incomplete")
     }
 
@@ -288,12 +288,12 @@ public enum RuleCatalog {
     }
 
     @Sendable private static func isCommitHash(_ name: String) -> Bool {
-        name.count == 40 && name.allSatisfy(\.isHexDigit)
+        name.count == 40 && isHexadecimal(name)
     }
 
     /// 没见过真实样本，只认常见的安装包格式；状态文件、目录和其他格式都跳过
     @Sendable private static func isUpdatePackage(_ name: String) -> Bool {
-        !name.hasPrefix(".") && [".zip", ".dmg", ".pkg"].contains { normalizedName(name).hasSuffix($0) }
+        !name.hasPrefix(".") && [".zip", ".dmg", ".pkg"].contains { name.lowercased().hasSuffix($0) }
     }
 
     /// Chromium 内核的标准缓存目录。不含 Service Worker、IndexedDB 等可能存有离线数据的目录。

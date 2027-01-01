@@ -175,6 +175,18 @@ import Testing
         #expect(result["bundles/2.1.5@new"]?.codes == [.unlinkedBundle])
     }
 
+    /// 旧程序包旁边有个看着一样的目录，里面的链接指向旧程序包
+    @Test func lookalikeBundleIsAnotherUser() async throws {
+        for version in ["2.1.1", "2.1.2", "2.1.3"] { try install(version) }
+        try launch("2.1.3")
+        try fake.link("\(Self.root)/bundles/2.1.1@abc.def\u{200B}/pin", to: "../2.1.1@abc.def/claude.app")
+        try fake.file("\(Self.root)/bundles\u{200B}/notes")
+        let result = try await fake.scanner().scan(Self.rule)
+        #expect(result["2.1.1"]?.codes == [.sharedBundle])
+        #expect(result["bundles\u{200B}"]?.codes == [.unrecognizedName])
+        #expect(result["bundles/2.1.1@abc.def\u{200B}"]?.codes == [.unlinkedBundle])
+    }
+
     /// 有执行位，但对当前用户无效
     @Test func programOnlyOthersMayRunIsIncomplete() async throws {
         for version in ["2.1.1", "2.1.2", "2.1.3"] { try install(version) }
@@ -329,9 +341,62 @@ import Testing
         #expect(try await fake.scanner().recheck(approved).count == 2)
     }
 
-    @Test func impossibleDateIsNotLeftover() async throws {
-        try fake.file("\(Self.root)/.2026.99.99-dead/notes")
-        #expect(try await fake.scanner().scan(Self.rule)[".2026.99.99-dead"]?.codes == [.unrecognizedName])
+    @Test(arguments: [".2026.99.99-dead", ".2026.1.005-dead", ".02026.1.05-dead", ".2026.001.5-dead"])
+    func impossibleDateIsNotLeftover(_ name: String) async throws {
+        try fake.file("\(Self.root)/\(name)/notes")
+        #expect(try await fake.scanner().scan(Self.rule)[name]?.codes == [.unrecognizedName])
+    }
+
+    /// 只是路过某个版本目录，不能证明它是当前版本
+    @Test func launcherOnlyPassingThroughIsNotCurrent() async throws {
+        let approved = try await fake.scanner().scan().readyItems
+        for name in ["agent", "cursor-agent"] { try FileManager.default.removeItem(atPath: fake.path(".local/bin/" + name)) }
+        try fake.program(".local/share/cursor-agent/tool")
+        try fake.link(".local/bin/other", to: fake.path("\(Self.root)/2026.10.16-bbb/../../tool"))
+        let result = try await fake.scanner().scan(Self.rule)
+        #expect(result.reasons.map(\.code) == [.currentVersionUnknown])
+        #expect(result.names(.ready).isEmpty)
+        #expect(result["2026.10.16-bbb"]?.codes == [.usedByLauncher])
+        #expect(try await fake.scanner().recheck(approved).count == 2)
+    }
+
+    /// 路过旧版本、实际启动新版本：新的是当前版本，旧的也不能清
+    @Test func launcherPassingThroughOldVersionKeepsIt() async throws {
+        try fake.link(".local/bin/other", to: fake.path("\(Self.root)/2026.10.01-aaa/../2026.10.16-bbb/cursor-agent"))
+        let result = try await fake.scanner().scan(Self.rule)
+        #expect(result["2026.10.16-bbb"]?.codes == [.currentVersion])
+        #expect(result["2026.10.01-aaa"]?.codes == [.usedByLauncher])
+    }
+
+    /// 名称只差一个看不见的字符，是别的目录、别的链接，不算自引用
+    @Test func lookalikeEntriesAreOtherUsers() async throws {
+        let approved = try await fake.scanner().scan().readyItems
+        try fake.link("\(Self.root)/2026.10.01-aaa\u{200B}/pin", to: "../2026.10.01-aaa/cursor-agent")
+        #expect(try await fake.scanner().scan(Self.rule)["2026.10.01-aaa"]?.codes == [.sharedBundle])
+        #expect(try await fake.scanner().recheck(approved).keys.contains { $0.hasSuffix("2026.10.01-aaa") })
+
+        try FileManager.default.removeItem(atPath: fake.path("\(Self.root)/2026.10.01-aaa\u{200B}"))
+        #expect(try await fake.scanner().scan(Self.rule)["2026.10.01-aaa"]?.state == .ready)
+        try fake.link("\(Self.root)/2026.10.01-aaa\u{200B}", to: "2026.10.01-aaa")
+        #expect(try await fake.scanner().scan(Self.rule)["2026.10.01-aaa"]?.codes == [.sharedBundle])
+    }
+
+    /// 不进 `.git` 和禁区。里面有没有链接都一样，只要需要进去才能确认，就整条跳过
+    @Test(arguments: [".git", "via"], [false, true]) func linkSearchStopsAtForbiddenZones(_ place: String, hasPin: Bool) async throws {
+        let approved = try await fake.scanner().scan().readyItems
+        let kept = "\(Self.root)/2026.10.16-bbb", old = fake.path("\(Self.root)/2026.10.01-aaa/cursor-agent")
+        if place == ".git" {
+            try fake.directory("\(kept)/.git")
+            if hasPin { try fake.link("\(kept)/.git/pin", to: old) }
+        } else {
+            try fake.directory(".ssh")
+            if hasPin { try fake.link(".ssh/pin", to: old) }
+            try fake.link("\(kept)/via", to: fake.path(".ssh/pin"))
+        }
+        let result = try await fake.scanner().scan(Self.rule)
+        #expect(result.reasons == [BlockReason(.linksUnreadable, "2026.10.16-bbb/" + place)])
+        #expect(result["2026.10.01-aaa"]?.reasons == result.reasons)
+        #expect(try await fake.scanner().recheck(approved).values.map(\.code) == [.linksUnreadable, .linksUnreadable])
     }
 
     @Test func recentInstallLockBlocksRule() async throws {
@@ -490,11 +555,62 @@ import Testing
         #expect(try await busy.recheck(approved).values.map(\.code) == [.inUse])
     }
 
+    /// 同一个目录的各种等价写法
+    @Test(arguments: [
+        "-ILibrary/Caches/node-gyp/./22.1.0/include/node", "-ILibrary/Caches/node-gyp//22.1.0/include/node",
+        "-ILibrary/Caches/pip/../node-gyp/22.1.0/include/node", "-I./Library/Caches/node-gyp/22.1.0", "-Ix/../../home/Library/Caches/node-gyp/22.1.0",
+        "--include=a:Library//Caches/./node-gyp/22.1.0", "cc -ILibrary/Caches/node-gyp/./22.1.0/include x.c",
+        "file:///x/Library/Caches/node%2Dgyp/22.1.0/a.h", "Library/Caches/node\\-gyp/22.1.0",
+    ]) func equivalentSpellingsCountAsRunning(_ argument: String) async throws {
+        try fake.file("Library/Caches/node-gyp/22.1.0/include/node/node.h")
+        let approved = try await fake.scanner().scan().readyItems
+        #expect(approved.map(\.name) == ["22.1.0"])
+        let busy = fake.scanner(processes: [RunningProcess(id: 8, path: "/usr/bin/clang", arguments: ["clang", argument], workingDirectory: fake.home.path)])
+        #expect(try await busy.scan("node-gyp-headers")["22.1.0"]?.codes == [.inUse])
+        #expect(try await busy.recheck(approved).values.map(\.code) == [.inUse])
+    }
+
+    /// 从当前目录退几级再进去，整理后只剩最后一小段
+    @Test func climbingPathsCountAsRunning() async throws {
+        try fake.file("Library/Caches/node-gyp/22.1.0/x")
+        let clang = RunningProcess(id: 8, path: "/usr/bin/clang", arguments: ["clang", "-I../a/.././../22.1.0//include"], workingDirectory: fake.path("Library/Caches/node-gyp/21.0.0/include"))
+        #expect(try await fake.scanner(processes: [clang]).scan("node-gyp-headers")["22.1.0"]?.codes == [.inUse])
+    }
+
     /// 名字只是开头相同，不算在用
     @Test func longerNameIsNotTheSamePath() async throws {
         try fake.file("Library/Caches/node-gyp/22.1.0/x")
-        let other = RunningProcess(id: 8, path: "/usr/bin/clang", arguments: ["clang", "-ILibrary/Caches/node-gyp/22.1.0-beta/include"], workingDirectory: fake.home.path)
+        let other = RunningProcess(id: 8, path: "/usr/bin/clang", arguments: ["clang", "-ILibrary/Caches/node-gyp/22.1.0-beta/include", "-ILibrary/Caches/node-gyp/./22.1.0-beta/include"], workingDirectory: fake.home.path)
         #expect(try await fake.scanner(processes: [other]).scan("node-gyp-headers")["22.1.0"]?.state == .ready)
+    }
+
+    /// 全角数字不是工具自己写的名称
+    @Test func fullWidthDigitsAreNotAccepted() async throws {
+        try fake.file("Library/Caches/Homebrew/downloads/\(String(repeating: "０", count: 64))--a")
+        try fake.file(".npm/_npx/\(String(repeating: "０", count: 16))/x")
+        #expect(try await fake.scanner().scan().readyItems.isEmpty)
+    }
+
+    /// 入口要穿过禁区时停在外面。里面有没有链接、指向哪里都不看，结果一样
+    @Test(arguments: [false, true]) func launcherThroughForbiddenZoneBlocksEverything(_ exists: Bool) async throws {
+        try fake.file(".npm/_cacache/x")
+        #expect(try await fake.scanner().scan("npm-cacache")["_cacache"]?.state == .ready)
+        try fake.directory(".ssh")
+        if exists { try fake.link(".ssh/pin", to: "/bin/ls") }
+        try fake.link(".local/bin/x", to: "../../.ssh/pin")
+        let item = try await fake.scanner().scan("npm-cacache")["_cacache"]
+        #expect(item?.reasons == [BlockReason(.launchersUnreadable, "~/.local/bin/x")])
+    }
+
+    /// 从系统的另一个路径进主目录，也要认出禁区
+    @Test func forbiddenZoneIsFoundThroughOtherPath() throws {
+        try fake.link(".ssh/pin", to: "/bin/ls")
+        try fake.link("direct", to: "/bin/ls")
+        let other = "/System/Volumes/Data" + fake.home.path
+        try #require(FileManager.default.fileExists(atPath: other))
+        #expect(LinkTrace(path: other + "/.ssh/pin", home: fake.home).end == .unknown)
+        #expect(LinkTrace(path: other + "/.ssh/pin", home: fake.home).places.allSatisfy { $0.inHome == nil || $0.inHome == [] })
+        guard case .program = LinkTrace(path: other + "/direct", home: fake.home).end else { Issue.record("应当能走到"); return }
     }
 
     /// 入口读不全时，漏掉的那个可能指向任何一条规则里的内容

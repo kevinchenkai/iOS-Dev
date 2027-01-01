@@ -179,7 +179,7 @@ private struct Pass {
         if configProblem != nil { reasons.append(BlockReason(.configInvalid)) }
         if !snapshot.isComplete { reasons.append(BlockReason(.usageUnknown)) }
         // 漏掉的入口可能指向任何一个候选项，所以每条规则都要拦
-        if !launchers.isComplete { reasons.append(BlockReason(.launchersUnreadable)) }
+        if let problem = launchers.problem { reasons.append(BlockReason(.launchersUnreadable, problem)) }
         if let process = snapshot.processes.first(where: { process in rule.tools.contains { $0.matches(process, now: now) } }) {
             reasons.append(BlockReason(.inUse, "\(process.name)（进程 \(process.id)）"))
         }

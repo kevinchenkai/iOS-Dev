@@ -65,6 +65,29 @@ import Testing
         #expect(result["8.11.1"]?.codes == [.usedByProject])
     }
 
+    /// 看着像但 Gradle 读不到的文件，不能证明有项目；夹在真项目中间时也说不清
+    @Test(arguments: ["gradle-wrapper\u{200B}.properties", "gradle-wrapper.propertie\u{200B}s"]) func lookalikeWrapperProvesNothing(_ name: String) async throws {
+        try fake.text("Work/app/gradle/wrapper/\(name)", "distributionUrl=https\\://x/gradle-9.8.2-bin.zip")
+        for rule in ["gradle-unused", "gradle-in-use"] {
+            let result = try await fake.scanner().scan(rule)
+            #expect(result.reasons.map(\.code) == [.currentVersionUnknown])
+            #expect(result.names(.ready).isEmpty)
+        }
+        try project("a", "9.8.2")
+        #expect(try await fake.scanner().scan("gradle-unused").names(.ready).isEmpty)
+    }
+
+    /// 只有真正的 `node_modules` 才跳过
+    @Test func lookalikeSkippedDirectoriesAreNotIgnored() async throws {
+        try project("a", "9.8.2")
+        try project("node_modules/x", "8.11.1")
+        #expect(try await fake.scanner().scan("gradle-unused").names(.ready) == ["8.11.1"])
+        try project("node_modules\u{200B}/x", "8.11.1")
+        #expect(try await fake.scanner().scan("gradle-unused")["8.11.1"]?.codes == [.usedByProject])
+        try fake.directory("Work/.git\u{200B}")
+        #expect(try await fake.scanner().scan("gradle-unused").reasons.map(\.code) == [.currentVersionUnknown])
+    }
+
     @Test func linkedPropertiesBlockRule() async throws {
         try project("a", "9.8.2")
         try fake.link("Work/b/gradle/wrapper/gradle-wrapper.properties", to: "../../../a/gradle/wrapper/gradle-wrapper.properties")
@@ -194,10 +217,10 @@ import Testing
         ("ynote-update", "Library/Application Support/Caches/ynote-desktop-updater/pending"),
         ("gemini-update", "Library/Caches/com.google.GeminiMacOS/Updates"),
     ]) func updateFoldersAcceptOnlyPackages(_ rule: String, root: String) async throws {
-        for name in ["App-1.2.zip", "update-info.json", "backup.db", "old/App.app/x", ".hidden.zip"] { try fake.file("\(root)/\(name)") }
+        for name in ["App-1.2.zip", "App.zi\u{200B}p", "update-info.json", "backup.db", "old/App.app/x", ".hidden.zip"] { try fake.file("\(root)/\(name)") }
         let result = try await fake.scanner().scan(rule)
         #expect(result.names(.ready) == ["App-1.2.zip"])
-        #expect(result.names(.blocked) == ["update-info.json", "backup.db", "old"])
+        #expect(result.names(.blocked) == ["App.zi\u{200B}p", "update-info.json", "backup.db", "old"])
         let installer = RunningProcess(id: 3, path: "/x/Squirrel.framework/Resources/ShipIt")
         #expect(try await fake.scanner(processes: [installer]).scan(rule).names(.ready).isEmpty)
     }

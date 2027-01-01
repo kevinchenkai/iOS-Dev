@@ -43,6 +43,10 @@ public struct PathPolicy: Sendable {
         func overlaps(_ path: RelativePath) -> Bool {
             zip(pattern, path.components).allSatisfy { $0.matches($1) }
         }
+
+        func contains(_ components: [String]) -> Bool {
+            components.count >= pattern.count && zip(pattern, components).allSatisfy { $0.matches($1) }
+        }
     }
 
     private static let forbidden: [Entry] = [
@@ -81,6 +85,14 @@ public struct PathPolicy: Sendable {
         if let hit = Self.kept.first(where: { $0.overlaps(path) }) { return BlockReason(.keptApp, hit.label) }
         if let hit = userKept.first(where: { $0.overlaps(path) }) { return BlockReason(.userKept, hit.label) }
         return nil
+    }
+
+    /// 连元数据都不能读的位置：禁区本身和里面的一切。追踪链接、遍历目录时，每往下一级都要先问它。
+    /// - Parameters:
+    ///   - components: 相对主目录；在主目录之外为空
+    ///   - name: 准备访问的这一级的名称
+    static func isOffLimits(_ components: [String], name: String) -> Bool {
+        normalizedName(name) == forbiddenName || forbidden.contains { $0.contains(components) }
     }
 
     /// 在任何位置都不能碰的名称

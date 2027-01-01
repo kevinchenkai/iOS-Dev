@@ -152,9 +152,10 @@ public final class DirectoryHandle: Sendable {
         return found.sorted { $0.name < $1.name }
     }
 
-    /// 是不是当前用户能启动的程序
-    func isRunnable(_ name: String) throws -> Bool {
-        try metadata(name).isProgramFile && faccessat(descriptor, name, X_OK, AT_EACCESS | AT_SYMLINK_NOFOLLOW) == 0
+    /// 当前用户能启动的程序的身份；不能启动时为 nil
+    func program(_ name: String) throws -> FileID? {
+        let node = try metadata(name)
+        return node.isProgramFile && faccessat(descriptor, name, X_OK, AT_EACCESS | AT_SYMLINK_NOFOLLOW) == 0 ? node.id : nil
     }
 
     /// 读取一个小文件的全部内容，不跟随链接；不是普通文件、不属于当前用户或超过上限都算失败。

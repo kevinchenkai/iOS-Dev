@@ -3,42 +3,62 @@ import Foundation
 /// 一个进程牵涉到哪些位置。拿不准时偏向“在使用”。
 struct ProcessFootprint {
     let process: RunningProcess
-    /// 程序文件、当前目录，以及参数里能还原成完整路径的部分；已统一写法
-    private let places: [String]
     private let directory: [String]
+    /// 程序文件和当前目录，已统一写法
+    private let places: String
+    /// 每个参数的各种等价写法，已统一写法
     private let arguments: String
 
     init(_ process: RunningProcess) {
         self.process = process
         directory = process.workingDirectory.split(separator: "/").map { normalizedName(String($0)) }
-        arguments = normalizedName(process.arguments.joined(separator: "\n"))
-        // 还原 `../x`、`./x` 这类写法。整个参数和按等号、冒号拆开的各段都算一遍。
-        let pieces = process.arguments.flatMap { [$0[...]] + $0.split(whereSeparator: { "=:".contains($0) }) }
-        places = ([process.path, process.workingDirectory] + pieces.map {
-            "/" + LauncherIndex.lexicalComponents(String($0), from: process.workingDirectory).joined(separator: "/")
-        }).map(normalizedName)
+        places = normalizedName(process.path + "\n" + process.workingDirectory)
+        arguments = normalizedName(process.arguments.flatMap(Self.spellings).joined(separator: "\n"))
     }
 
+    /// 参数里路径的写法太多（`-I路径`、`--选项=路径`、逗号分隔……），不逐一解析选项，提到就算。
+    ///
+    /// 相对路径总是先退到某个共同的上级，再往下走到处理对象，所以整理掉多余的分隔符和 `..` 之后，
+    /// 一定含有“处理对象去掉与当前目录相同的开头”这一段。进程启动后可能换过目录，所以再按主目录算一遍。
     func touches(_ path: RelativePath, home: HomeDirectory) -> Bool {
         let inHome = path.components.map(normalizedName)
         let full = home.path.split(separator: "/").map { normalizedName(String($0)) } + inHome
-        let target = "/" + full.joined(separator: "/")
-        if places.contains(where: { $0 == target || $0.hasPrefix(target + "/") }) { return true }
-
-        // 参数的写法太多（`-I路径`、`--选项=路径`、逗号分隔……），不逐一解析，提到就算。
-        // 相对路径按当前目录算；进程启动后可能换过目录，所以再按主目录算一遍。
         let shared = zip(full, directory).prefix { $0 == $1 }.count
-        return Set([target, inHome.joined(separator: "/"), full.dropFirst(shared).joined(separator: "/")]).contains(where: mentions)
+        let fromHome = inHome.joined(separator: "/")
+        return Self.mentions(fromHome, in: places)
+            || Self.mentions(fromHome, in: arguments)
+            || Self.mentions(full.dropFirst(shared).joined(separator: "/"), in: arguments)
     }
 
-    /// 参数里出现了这段路径，而且不是更长名称的一部分
-    private func mentions(_ path: String) -> Bool {
+    /// 出现了这段路径，而且不是更长名称的一部分
+    private static func mentions(_ path: String, in text: String) -> Bool {
         guard !path.isEmpty else { return false }
-        var rest = arguments[...]
+        var rest = text[...]
         while let range = rest.range(of: path) {
             guard let next = rest[range.upperBound...].first, next.isLetter || next.isNumber || "._-".contains(next) else { return true }
             rest = rest[range.upperBound...]
         }
         return false
+    }
+
+    /// 原文，加上去掉转义、按常见分隔符拆开、整理掉 `//` `/./` `名称/../` 之后的写法
+    private static func spellings(_ argument: String) -> [String] {
+        var texts = [argument]
+        if argument.contains("%"), let decoded = argument.removingPercentEncoding { texts.append(decoded) }
+        if argument.contains("\\") { texts.append(argument.replacing("\\", with: "")) }
+        texts += texts.flatMap { text in
+            ([text[...]] + text.split { "=:,;|&()<>\"'".contains($0) || $0.isWhitespace })
+                .filter { $0.contains("/.") || $0.contains("//") }
+                .flatMap { [tidied($0, droppingParents: false), tidied($0, droppingParents: true)] }
+        }
+        return texts
+    }
+
+    private static func tidied(_ text: Substring, droppingParents: Bool) -> String {
+        var parts: [Substring] = []
+        for part in text.split(separator: "/") where part != "." {
+            if droppingParents, part == "..", let last = parts.last, last != ".." { parts.removeLast() } else { parts.append(part) }
+        }
+        return (text.hasPrefix("/") ? "/" : "") + parts.joined(separator: "/")
     }
 }

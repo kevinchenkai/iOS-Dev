@@ -17,6 +17,12 @@ public struct Timestamp: Hashable, Sendable, Comparable {
     public var date: Date { Date(timeIntervalSince1970: Double(seconds) + Double(nanoseconds) / 1e9) }
 }
 
+/// 磁盘上的同一个对象。名称看着一样的可能是两个文件，判断“是不是同一个”只能用它。
+public struct FileID: Hashable, Sendable {
+    public let device: Int32
+    public let inode: UInt64
+}
+
 /// 一个文件或目录的元数据（不跟随链接）。同时用作执行前比对的身份依据。
 public struct FileNode: Hashable, Sendable {
     public enum Kind: String, Sendable {
@@ -51,6 +57,8 @@ public struct FileNode: Hashable, Sendable {
         modified = Timestamp(st.st_mtimespec)
         changed = Timestamp(st.st_ctimespec)
     }
+
+    public var id: FileID { FileID(device: device, inode: inode) }
 
     /// 内容还在云端、本地只有占位的文件或目录
     public var isCloudPlaceholder: Bool { flags & UInt32(SF_DATALESS) != 0 }

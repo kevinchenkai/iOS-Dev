@@ -7,22 +7,28 @@ struct ToolVersion: Hashable, Sendable {
     /// 预发布标识，例如 `beta.10` 拆成两段
     var prerelease: [String] = []
 
-    /// `2.1.358`，允许 `-beta.1` 后缀
+    private static let prereleaseNames: Set<Substring> = ["alpha", "beta", "rc", "next", "canary", "preview", "pre", "dev", "nightly"]
+
+    /// `2.1.358`，允许 `-beta.1`、`-rc2` 这类后缀。`-backup`、`-copy` 可能是用户自己留的，不认。
     static func semantic(_ name: String) -> ToolVersion? {
         let parts = name.split(separator: "-", maxSplits: 1, omittingEmptySubsequences: false)
         guard let numbers = numbers(parts[0]), numbers.count == 3 else { return nil }
         guard parts.count == 2 else { return ToolVersion(numbers: numbers) }
         let labels = parts[1].split(separator: ".", omittingEmptySubsequences: false)
-        guard labels.allSatisfy({ !$0.isEmpty && $0.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-") } }) else { return nil }
+        func isNumeric(_ text: Substring) -> Bool { text.allSatisfy { $0.isASCII && $0.isNumber } }
+        let name = labels[0].prefix { $0.isASCII && $0.isLetter }
+        guard prereleaseNames.contains(name), isNumeric(labels[0].dropFirst(name.count)),
+              labels.dropFirst().allSatisfy({ !$0.isEmpty && isNumeric($0) }) else { return nil }
         return ToolVersion(numbers: numbers, prerelease: labels.map(String.init))
     }
 
     /// cursor-agent：`2026.10.16-e3cb207`。哈希没有先后含义，只比较日期。
     static func dated(_ name: String) -> ToolVersion? {
         let parts = name.split(separator: "-", omittingEmptySubsequences: false)
-        guard parts.count == 2, parts[0].count == "2026.10.16".count, let numbers = numbers(parts[0]), numbers.count == 3, numbers[0] >= 2000,
+        guard parts.count == 2, parts[0].split(separator: ".", omittingEmptySubsequences: false).map(\.count) == [4, 2, 2],
+              let numbers = numbers(parts[0], allowsLeadingZeros: true), numbers[0] >= 2000,
               DateComponents(calendar: Calendar(identifier: .gregorian), year: numbers[0], month: numbers[1], day: numbers[2]).isValidDate,
-              !parts[1].isEmpty, parts[1].allSatisfy(\.isHexDigit) else { return nil }
+              isHexadecimal(parts[1]) else { return nil }
         return ToolVersion(numbers: numbers)
     }
 
@@ -32,9 +38,12 @@ struct ToolVersion: Hashable, Sendable {
         return ToolVersion(numbers: numbers.count == 2 ? numbers + [0] : numbers)
     }
 
-    private static func numbers(_ text: Substring) -> [Int]? {
+    private static func numbers(_ text: Substring, allowsLeadingZeros: Bool = false) -> [Int]? {
         let parts = text.split(separator: ".", omittingEmptySubsequences: false)
-        let values = parts.compactMap { !$0.isEmpty && $0.allSatisfy { $0.isASCII && $0.isNumber } ? Int($0) : nil }
+        let values = parts.compactMap { part -> Int? in
+            guard !part.isEmpty, part.allSatisfy({ $0.isASCII && $0.isNumber }), allowsLeadingZeros || part == "0" || part.first != "0" else { return nil }
+            return Int(part)
+        }
         return values.count == parts.count ? values : nil
     }
 
@@ -57,76 +66,54 @@ struct ToolVersion: Hashable, Sendable {
 
 /// 启动入口：`~/.local/bin` 等目录里的链接各自指向哪里
 struct LauncherIndex {
-    /// 能正常启动的入口经过的每一处，相对主目录
-    private(set) var targets: [RelativePath] = []
+    /// 各个入口最终启动的程序。判断“当前版本”只看它，只是路过某个版本目录不算。
+    private(set) var programs: Set<FileID> = []
+    /// 正常入口经过的每一处，相对主目录。路过的也不能清，否则入口会断。
+    private var passed: [RelativePath] = []
     /// 断开的、或指向的东西不能启动的入口，经过的每一处
-    private(set) var broken: [RelativePath] = []
-    /// 有任何一处读不出来就为 false，此时不能判断哪些版本没人用
-    private(set) var isComplete = true
+    private var broken: [RelativePath] = []
+    /// 第一个说不清的入口或目录。不为 nil 时不能判断哪些东西没人用。
+    private(set) var problem: String?
 
     init(directories: [String], home: HomeDirectory) {
         for directory in directories {
-            let handle: DirectoryHandle
+            let label = directory.hasPrefix(home.path + "/") ? "~" + directory.dropFirst(home.path.count) : directory
             do {
-                handle = try DirectoryHandle.open(absolutePath: directory)
-            } catch FileSystemError.notFound {
-                continue
-            } catch {
-                isComplete = false
-                continue
-            }
-            do {
+                let handle = try DirectoryHandle.open(absolutePath: directory)
                 for name in try handle.entryNames() where try handle.metadata(name).kind == .symlink {
-                    let trace = LinkTrace(path: handle.path + "/" + name)
-                    let places = trace.places.compactMap { Self.relativePath($0, home: home.path) }
+                    let trace = LinkTrace(path: handle.path + "/" + name, home: home)
+                    let places = try trace.places.compactMap { place in
+                        try place.inHome.map { try RelativePath($0) }
+                    }
                     switch trace.end {
-                    case .program: targets += places
+                    case .program(let id):
+                        programs.insert(id)
+                        passed += places
                     case .other, .broken: broken += places
-                    case .unreadable: isComplete = false
+                    case .unknown: problem = problem ?? label + "/" + name
                     }
                 }
+            } catch FileSystemError.notFound(directory) {
+                continue
             } catch {
-                // 枚举中途有条目消失也算不完整，宁可这次不清
-                isComplete = false
+                // 枚举中途有条目消失也算读不全，宁可这次不清
+                problem = problem ?? label
             }
         }
     }
 
-    /// 主目录以外的位置与规则无关，返回 nil
-    static func relativePath(_ place: String, home: String) -> RelativePath? {
-        let parts = place.split(separator: "/").map(String.init), homeParts = home.split(separator: "/").map(String.init)
-        guard parts.count > homeParts.count, zip(homeParts, parts).allSatisfy(isSameName) else { return nil }
-        return try? RelativePath(Array(parts.dropFirst(homeParts.count)))
-    }
-
-    /// 只按字面计算，不访问文件
-    static func lexicalComponents(_ target: String, from directory: String) -> [String] {
-        var parts: [String] = []
-        for part in ((target.hasPrefix("/") ? "" : directory + "/") + target).split(separator: "/") where part != "." {
-            if part == ".." { _ = parts.popLast() } else { parts.append(String(part)) }
-        }
-        return parts
-    }
-
-    /// 指向 `root` 之内的正常入口，返回各自在 `root` 下的剩余路径（已统一写法，可直接比较）
-    func targets(inside root: RelativePath) -> [[String]] { Self.remainders(of: targets, inside: root).filter { !$0.isEmpty } }
-
     /// `root` 之内有没有断开的入口。有的话说不清用户平时启动的是哪个版本。
-    func hasBroken(inside root: RelativePath) -> Bool { !Self.remainders(of: broken, inside: root).isEmpty }
+    func hasBroken(inside root: RelativePath) -> Bool { broken.contains { Self.isInside($0, root) } }
 
-    /// 有没有入口（包括断开的）指向 `path` 或它里面
-    func refers(to path: RelativePath) -> Bool { !Self.remainders(of: targets + broken, inside: path).isEmpty }
+    /// 有没有入口（包括断开的）指向 `path` 或它里面，或者中途经过
+    func refers(to path: RelativePath) -> Bool { (passed + broken).contains { Self.isInside($0, path) } }
 
-    private static func remainders(of paths: [RelativePath], inside root: RelativePath) -> [[String]] {
-        paths.compactMap { path in
-            guard path.components.count >= root.components.count,
-                  zip(root.components, path.components).allSatisfy(isSameName) else { return nil }
-            return path.components.dropFirst(root.components.count).map(normalizedName)
-        }
+    /// 用宽松写法比较：这里只用来拦截，多拦无妨
+    private static func isInside(_ path: RelativePath, _ root: RelativePath) -> Bool {
+        path.components.count >= root.components.count
+            && zip(root.components, path.components).allSatisfy { normalizedName($0) == normalizedName($1) }
     }
 }
-
-func isSameName(_ a: String, _ b: String) -> Bool { normalizedName(a) == normalizedName(b) }
 
 /// 找出 `~/Work` 里各个项目正在用的 Gradle 版本。
 /// 除了 iCleaner 自己的配置，这是扫描中唯一读取文件内容的地方，只读 `gradle-wrapper.properties`。
@@ -136,8 +123,7 @@ struct GradleProjects {
     private(set) var isComplete = true
 
     private static let maximumDepth = 8
-    /// 只跳过这两种。隐藏目录不能跳过，工作树常放在 `.worktrees`、`.claude/worktrees` 里。
-    private static let skipped: Set<String> = ["node_modules", ".git"]
+    private static let fileName = "gradle-wrapper.properties"
 
     init(home: HomeDirectory) throws {
         do {
@@ -152,14 +138,22 @@ struct GradleProjects {
     private mutating func visit(_ directory: DirectoryHandle, depth: Int) throws {
         try Task.checkCancellation()
         // 工作目录里条目很多，逐个查元数据会慢几秒；这里只需要知道是不是目录
-        for (name, listed) in try directory.entries() where !Self.skipped.contains(normalizedName(name)) {
+        for (name, listed) in try directory.entries() {
+            // 只跳过这两种。隐藏目录不能跳过，工作树常放在 `.worktrees`、`.claude/worktrees` 里。
+            if name.lowercased() == "node_modules" { continue }
+            if PathPolicy().isForbiddenName(name) {
+                // 看着像 `.git` 但不是，既不能进去，也说不清里面有没有项目
+                if name.lowercased() != ".git" { isComplete = false }
+                continue
+            }
             do {
                 let kind = try listed ?? directory.metadata(name).kind
                 if kind == .directory, depth < Self.maximumDepth {
                     try visit(directory.openChild(name), depth: depth + 1)
-                } else if normalizedName(name) == "gradle-wrapper.properties" {
-                    // 是链接时也读不到内容，同样算看不懂
-                    guard kind == .file, let version = Self.version(in: String(decoding: try directory.readFile(name), as: UTF8.self)) else {
+                } else if normalizedName(name) == Self.fileName {
+                    // 名称可能只是看着像：Gradle 按标准名能读到的就是这个文件才算。是链接时同样算看不懂。
+                    guard kind == .file, try directory.metadata(Self.fileName).id == directory.metadata(name).id,
+                          let version = Self.version(in: String(decoding: try directory.readFile(Self.fileName), as: UTF8.self)) else {
                         isComplete = false
                         continue
                     }
@@ -205,3 +199,6 @@ struct GradleProjects {
         return (String(parts[1]), String(parts[2]))
     }
 }
+
+/// 只认 ASCII。系统的 `isHexDigit` 连全角数字也算。
+func isHexadecimal(_ text: some StringProtocol) -> Bool { !text.isEmpty && text.allSatisfy { $0.isASCII && $0.isHexDigit } }

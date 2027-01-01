@@ -6,54 +6,68 @@ import Foundation
 /// 只用来判断谁在被使用，不用来定位要处理的文件。
 struct LinkTrace {
     enum End: Equatable {
-        case program, other, broken
-        /// 读不出来，或链接层数过多
-        case unreadable
+        case program(FileID)
+        /// 走到了，但不是当前用户能启动的程序
+        case other
+        case broken
+        /// 说不清通向哪里：读不出来、层数过多，或者要穿过禁区
+        case unknown
     }
 
-    private(set) var places: [String] = []
+    struct Place {
+        /// 不存在时为 nil
+        let id: FileID?
+        /// 相对主目录的各级名称；在主目录之外为 nil
+        let inHome: [String]?
+    }
+
+    private(set) var places: [Place] = []
     private(set) var end = End.other
 
-    init(path: String) {
+    init(path: String, home: HomeDirectory) {
         var pending = Self.components(path)
-        var current: [String] = []
+        var current: [(name: String, id: FileID?)] = []
         var linkCount = 0
         while let part = pending.popLast() {
             if part == ".." {
                 _ = current.popLast()
                 continue
             }
-            current.append(part)
-            let place = "/" + current.joined(separator: "/")
-            places.append(place)
+            // 按身份认出主目录，换一种写法（例如 `/System/Volumes/Data/…`）也绕不过下面的检查
+            let inHome = current.lastIndex { $0.id == home.handle.node.id }.map { current[($0 + 1)...].map(\.name) + [part] }
+            // 先查禁区再访问
+            guard !PathPolicy.isOffLimits(inHome ?? [], name: part) else {
+                end = .unknown
+                return
+            }
 
+            let place = "/" + (current.map(\.name) + [part]).joined(separator: "/")
             var st = stat()
             guard lstat(place, &st) == 0 else {
-                end = [ENOENT, ENOTDIR].contains(errno) ? .broken : .unreadable
+                end = [ENOENT, ENOTDIR].contains(errno) ? .broken : .unknown
+                places.append(Place(id: nil, inHome: inHome))
                 return
             }
             let node = FileNode(st)
+            places.append(Place(id: node.id, inHome: inHome))
             guard node.kind == .symlink else {
+                current.append((part, node.id))
                 let canRun = node.isProgramFile && faccessat(AT_FDCWD, place, X_OK, AT_EACCESS | AT_SYMLINK_NOFOLLOW) == 0
-                end = canRun ? .program : .other
+                end = canRun ? .program(node.id) : .other
                 continue
             }
             linkCount += 1
             guard linkCount <= 32, let target = Self.target(of: place) else {
-                end = .unreadable
+                end = .unknown
                 return
             }
-            if target.hasPrefix("/") { current = [] } else { current.removeLast() }
+            if target.hasPrefix("/") { current = [] }
             pending += Self.components(target)
         }
         // 上面没有模仿系统的所有细节（例如 `文件/..` 其实走不通），系统自己也能走到才算数
-        var traced = stat(), actual = stat()
-        if end == .program {
-            guard lstat("/" + current.joined(separator: "/"), &traced) == 0, stat(path, &actual) == 0,
-                  traced.st_dev == actual.st_dev, traced.st_ino == actual.st_ino else {
-                end = .broken
-                return
-            }
+        if case .program(let id) = end {
+            var st = stat()
+            if stat(path, &st) != 0 || FileNode(st).id != id { end = .broken }
         }
     }
 

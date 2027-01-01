@@ -71,4 +71,13 @@ import Testing
         // 只有这 4 条规则会直接删除，增减都要先改方案
         #expect(RuleCatalog.all.filter { $0.action == .delete }.map(\.id) == ["homebrew-downloads", "npm-cacache", "pip-http", "node-gyp-headers"])
     }
+
+    /// 路过上级目录可以，禁区本身和里面不行；保留名单只是不清，可以看元数据
+    @Test(arguments: [
+        ("Library", false), ("Library/Keychains", true), ("library/keychains/x", true), (".ssh/pin", true), ("Work", true),
+        (".local/share/.git", true), (".local/share/.gi\u{200B}t", true), (".codex/bin/x", false), (".sshx", false),
+    ]) func offLimits(_ path: String, expected: Bool) {
+        let parts = path.split(separator: "/").map(String.init)
+        #expect(PathPolicy.isOffLimits(parts, name: parts.last!) == expected)
+    }
 }

@@ -6,22 +6,11 @@ public struct ManifestEntry: Hashable, Sendable {
     public let node: FileNode
 }
 
-/// 目录的身份，不含时间：旁边的文件增减不影响它
-public struct DirectoryIdentity: Hashable, Sendable {
-    public let device: Int32
-    public let inode: UInt64
-
-    init(_ node: FileNode) {
-        device = node.device
-        inode = node.inode
-    }
-}
-
 /// 一个处理对象的完整清单。确认时绑定它，执行前重新生成一份逐项比对。
 public struct TreeManifest: Sendable {
     public let target: RelativePath
     /// 从主目录到直接上级的每一级目录。执行时重新打开路径，必须还是同一批目录。
-    public let ancestors: [DirectoryIdentity]
+    public let ancestors: [FileID]
     public let entries: [ManifestEntry]
     /// 占用，按实际分配块统计，与 `du` 一致
     public let allocatedBytes: Int64
@@ -68,13 +57,13 @@ struct TreeInspector {
         if let denial = policy.denial(for: target) { throw Rejection(denial) }
 
         var parent = home.handle
-        var ancestors = [DirectoryIdentity(parent.node)]
+        var ancestors = [parent.node.id]
         let node: FileNode
         let name = target.components.last!
         do {
             for component in target.components.dropLast() {
                 parent = try parent.openChild(component)
-                ancestors.append(DirectoryIdentity(parent.node))
+                ancestors.append(parent.node.id)
             }
             node = try parent.metadata(name)
         } catch let error as FileSystemError {
@@ -196,7 +185,7 @@ struct TreeInspector {
             return min(directory.privateBytes(name) ?? 0, node.allocatedBytes)
         }
 
-        func manifest(for target: RelativePath, ancestors: [DirectoryIdentity]) -> TreeManifest {
+        func manifest(for target: RelativePath, ancestors: [FileID]) -> TreeManifest {
             TreeManifest(
                 target: target,
                 ancestors: ancestors,
