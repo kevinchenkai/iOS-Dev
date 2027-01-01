@@ -1,0 +1,88 @@
+import Darwin
+import Foundation
+@testable import CleanCore
+
+/// 临时目录里的假主目录，测试结束后自动清理。所有测试只在这里面造文件。
+final class FakeHome {
+    let url: URL
+    let home: HomeDirectory
+
+    init() throws {
+        let created = FileManager.default.temporaryDirectory.appending(path: "icleaner-tests-\(UUID().uuidString)/home")
+        try FileManager.default.createDirectory(at: created, withIntermediateDirectories: true)
+        home = try HomeDirectory(path: created.path)
+        // 临时目录 /var 是指向 /private/var 的链接，统一用解析后的路径
+        url = URL(filePath: home.path, directoryHint: .isDirectory)
+    }
+
+    deinit {
+        let base = url.deletingLastPathComponent()
+        precondition(base.lastPathComponent.hasPrefix("icleaner-tests-"))
+        try? FileManager.default.removeItem(at: base)
+    }
+
+    /// 主目录之外、但仍在临时目录里的位置，用来放“不该被碰到”的哨兵
+    var outside: URL { url.deletingLastPathComponent().appending(path: "outside") }
+
+    func path(_ relative: String) -> String { url.path + "/" + relative }
+
+    func directory(_ relative: String) throws {
+        try FileManager.default.createDirectory(atPath: path(relative), withIntermediateDirectories: true)
+    }
+
+    func file(_ relative: String, bytes: Int = 4096) throws {
+        try directory((relative as NSString).deletingLastPathComponent)
+        try Data(repeating: 7, count: bytes).write(to: URL(filePath: path(relative)))
+    }
+
+    func link(_ relative: String, to target: String) throws {
+        try directory((relative as NSString).deletingLastPathComponent)
+        try FileManager.default.createSymbolicLink(atPath: path(relative), withDestinationPath: target)
+    }
+
+    func inspect(_ relative: String, expecting kind: FileNode.Kind = .directory, policy: PathPolicy = PathPolicy(), userID: UInt32 = getuid()) throws -> TreeManifest {
+        try TreeInspector(home: home, policy: policy, userID: userID).inspect(RelativePath(relative), expecting: kind)
+    }
+
+    /// 默认把“现在”拨到两天后，让刚造的文件都满足静置时间
+    func scanner(
+        processes: [RunningProcess] = [], processesComplete: Bool = true,
+        hoursLater: Double = 48
+    ) -> CleanScanner {
+        CleanScanner(environment: .init(
+            home: home,
+            launcherDirectories: [path(".local/bin")],
+            processes: FakeProcesses(result: ProcessSnapshot(processes: processes, isComplete: processesComplete)),
+            now: { Date().addingTimeInterval(hoursLater * 3600) }
+        ))
+    }
+
+    func config(_ json: String) throws {
+        try directory("Library/Application Support/iCleaner")
+        try Data(json.utf8).write(to: URL(filePath: path("Library/Application Support/iCleaner/config.json")))
+    }
+}
+
+struct FakeProcesses: ProcessProvider {
+    let result: ProcessSnapshot
+    func snapshot() -> ProcessSnapshot { result }
+}
+
+extension CleanScanner {
+    func scan(_ ruleID: String) async throws -> RuleResult {
+        try await scan(rules: RuleCatalog.all.filter { $0.id == ruleID }).results[0]
+    }
+}
+
+extension RuleResult {
+    subscript(name: String) -> ScanItem? { items.first { $0.name == name } }
+    func names(_ state: ItemState) -> Set<String> { Set(items.filter { $0.state == state }.map(\.name)) }
+}
+
+extension ScanItem {
+    var codes: Set<BlockReason.Code> { Set(reasons.map(\.code)) }
+}
+
+func rejection(_ body: () throws -> Void) -> BlockReason.Code? {
+    do { try body(); return nil } catch { return (error as? TreeInspector.Rejection)?.reason.code }
+}

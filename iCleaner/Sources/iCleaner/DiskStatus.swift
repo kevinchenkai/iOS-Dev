@@ -26,6 +26,6 @@ final class DiskStatus {
     /// 读不到时明确显示“无法读取”，不显示 0
     var availableText: String {
         guard let space else { return "无法读取" }
-        return space.availableBytes.formatted(.byteCount(style: .file))
+        return space.availableBytes.formattedSize
     }
 }

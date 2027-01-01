@@ -5,11 +5,13 @@ import SwiftUI
 struct ICleanerApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
     @State private var disk = DiskStatus()
+    @State private var scan = ScanModel()
 
     var body: some Scene {
         Window("iCleaner", id: MainView.windowID) {
             MainView()
                 .environment(disk)
+                .environment(scan)
         }
         .defaultSize(width: 860, height: 560)
 

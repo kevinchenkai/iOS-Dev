@@ -1,107 +1,154 @@
-# Mac 例行清理 App 执行方案
+# iCleaner 执行方案
 
-日期：2027-01-01　产出：Claude　状态：待确认，尚未写任何 App 代码
+日期：2027-01-01　产出：Claude　状态：**第 2 版**，已按 M0 两份评审修订；M1 已完成，M2 已开发完、待评审
 
-参考：[macOS_26_Junk_Cleaner_Dev_Handbook.html](./macOS_26_Junk_Cleaner_Dev_Handbook.html)（Gemini 给的建议）。同目录的 `macOS_26_AI_Native_Dev_Handbook.html` 本次未纳入。
+参考：[macOS_26_Junk_Cleaner_Dev_Handbook.html](./macOS_26_Junk_Cleaner_Dev_Handbook.html)（Gemini 给的建议）。评审意见与回应见 [reviews/](./reviews/)。
 
 ## 1. 目标
 
-把过去几周对话里反复手工做的事做成一个自用的原生 App，打开即可完成一次例行清理：
+把反复手工做的清理做成一个自用的原生 App，打开即可完成一次例行清理：
 
 1. **看现状**：剩余空间、交换文件、开机天数；交换文件过大时提示重启。
-2. **A 档一键清理**：扫描可重新生成的缓存和旧版本，预览后执行。
-3. **B 档只报告**：大目录列出大小和删除代价，可在 Finder 中打开，也可复制一段给负责 AI 会话的提示词。
+2. **A 档清理**：扫描可重新生成的缓存和旧版本，预览、确认后执行。
+3. **B 档只报告**：大目录列出大小和删除代价，可在 Finder 中打开，也可复制一段给 AI 会话的提示词。
 4. **解释增长**：每次扫描存一份快照，下次直接显示“哪个目录多了多少”。
-
-第 4 项来自实际经验：空间突然变少时（`starfighter2/.checks` 11G、`Android-Dev` 39G），找原因比删缓存花的时间多，收益也大得多。
 
 **第一版不做**：App 卸载器、矩形树图、系统级（root）清理、定时自动删除、App 内调用大模型、上架分发。
 
 ## 2. 对 Gemini 手册的取舍
 
-手册的总体方向可用：原生 SwiftUI、关闭沙盒、按风险分级、按实际分配块统计大小、不跟随符号链接、用临时目录做测试。
-
-下面几处照抄会出问题（通读代码得出，未编译验证手册代码）：
+总体方向可用：原生 SwiftUI、关闭沙盒、按风险分级、按实际分配块统计、不跟随符号链接、用临时目录测试。下面几处不能照抄：
 
 | 手册做法 | 问题 | 本方案改为 |
 |---|---|---|
-| `SafetyGuard` 用禁区黑名单 | 没列到的路径都能删；`Desktop`、`Documents` 只拦目录本身，子项放行；`~/Work` 完全不拦 | **白名单**：只能删规则声明的根目录之下的项，黑名单作为第二道 |
-| 只检查目标本身是否为符号链接 | 父目录是链接时仍可能删到外面 | 解析整条路径的真实位置，确认仍在规则根目录内；执行前再校验一次 |
-| 大小统计用 `.skipsPackageDescendants` | `.app` 等包内部不被遍历，大小漏算 | 遍历包内部 |
-| 清理记录里对目录直接取分配大小 | 只得到目录项本身，接近 0 | 记录扫描阶段递归算出的大小 |
-| 一律移入废纸篓 | 不清空废纸篓就不释放空间 | 可重新生成的缓存：确认后直接删除；其他一律进废纸篓 |
-| `~/Library/Caches/*` 默认全选 | 包含你明确要保留的应用缓存 | 逐条列出规则，不做整目录通配 |
+| `SafetyGuard` 用禁区黑名单 | `Desktop`、`Documents` 只拦目录本身，子项放行；`~/Work` 没有保护 | 每条规则一个精确的白名单根；禁区和保留名单先判 |
+| 只检查目标末级是否为符号链接，且用 `try?` 吞掉错误 | 父目录是链接时会碰到外面；读取失败等于放行 | 从主目录逐级打开、任何一级都不跟随链接；读取失败一律跳过 |
+| 大小统计用 `.skipsPackageDescendants` | 遍历中遇到的 `.app` 等包会漏算 | 遍历包内部 |
+| 清理记录对目录直接取分配大小 | 不递归，缺值还当成 0 | 记录扫描阶段递归算出的大小，并注明是估算 |
+| 一律移入废纸篓 | 手册有意优先可恢复性，但不清空就不释放空间 | 只对已确认可重新生成的下载缓存直接删除，其余进废纸篓 |
+| `~/Library/Caches/*` 默认全选 | 排除项太少，覆盖到要保留的应用 | 逐条列规则，不做整目录通配 |
+| 硬链接去重只在单次扫描内，不检查跨卷 | 释放量虚高，可能走进挂载点 | 有清单外硬链接的文件不计入释放量；不跨卷 |
 
-## 3. 清理规则（来自本机实际情况）
+## 3. 清理规则
 
-### A 档：可执行，默认勾选
+### 3.1 A 档：可执行（精确规格）
 
-| 项目 | 规则 | 前置条件 |
+路径都相对主目录。根目录写死在代码里，只处理根目录下符合条件的子项，不处理根目录本身。
+
+| 规则 ID | 根目录 | 处理对象 | 保留与跳过 | 方式 | 默认 |
+|---|---|---|---|---|---|
+| `claude-cli-versions` | `.local/share/claude/versions` | 旧版本链接 `<版本>` 与它指向的 `bundles/<版本>@<哈希>`，作为一组 | 最新 2 个、所有启动入口指向的、正在运行的；没有对应链接的 bundle（可能正在安装）；24 小时内变动过的 | 废纸篓 | 勾选 |
+| `cursor-agent-versions` | `.local/share/cursor-agent/versions` | 旧版本目录；以 `.` 开头的未完成更新残留 | 启动入口指向的、比当前更新的完整版本、正在运行的；24 小时内变动过的；`.install.lock` 24 小时内动过则整条跳过 | 废纸篓 | 勾选 |
+| `homebrew-downloads` | `Library/Caches/Homebrew/downloads` | 已下载完的文件 | `*.incomplete`；不碰 `api/`、`bootsnap/` 等 | 直接删除 | 勾选 |
+| `npm-cacache` | `.npm` | 仅 `_cacache` 整项（内容和索引不拆开） | `_npx`、`_logs` 等不碰 | 直接删除 | 勾选 |
+| `pip-http` | `Library/Caches/pip` | 仅 `http`、`http-v2` | 本地构建的 `wheels` 不碰 | 直接删除 | 勾选 |
+| `node-gyp-headers` | `Library/Caches/node-gyp` | 名称为版本号的目录 | 其他名称 | 直接删除 | 勾选 |
+| `playwright-browsers` | `Library/Caches/ms-playwright` | `<浏览器>-<版本号>` 目录 | `.links` 等登记信息 | 废纸篓 | **不勾选**，注明要手动重装 |
+| `puccinialin-toolchain` | `Library/Caches/puccinialin` | 子目录 | — | 废纸篓 | **不勾选**，注明要重新下载 |
+
+共同条件：对应工具没有在运行，且最近一段时间没有变动（版本目录 24 小时，缓存 1 小时）。“查不出来”按占用处理。
+
+### 3.2 只报告（第一版没有执行入口）
+
+| 规则 ID | 位置 | 为什么不清 |
 |---|---|---|
-| Claude CLI 旧版本 | 保留最新 2 个和当前链接指向的版本；软链接与 `bundles/` 目录一起删 | 该版本没有进程在运行 |
-| cursor-agent 旧版本 | 保留当前版本 | 同上 |
-| `agy.*.old` | 全部 | 同上 |
-| Homebrew、npm `_cacache`、pip、`node-gyp` 缓存 | 整项 | 没有安装任务在运行 |
-| `ms-playwright`、`puccinialin` | 整项 | 没有进程在用 |
-| 更新包：Chrome `crx_cache`、百度网盘与有道 `pending`、Gemini `Updates` | 目录内容 | 对应应用没在安装更新 |
-| 飞书 `LarkShell/update`、各 `ShipIt` 暂存包 | 仅当确认更新已装好或包已过期 | 有待安装的更新则跳过并说明 |
+| `lark-update` | `Library/Application Support/LarkShell/update` | 实测里面只有更新器 `darwin-updater` 本身，删了可能更新不了 |
+| `shipit-staging` | `Library/Caches/*.ShipIt` | 可能是下载好、等退出后安装的更新；实测目前只剩日志和状态文件 |
+| `electron-pending` | `Library/Application Support/Caches/{baidunetdisk,ynote-desktop}-updater` | 实测目前为空，没有样本核对格式 |
+| `gemini-updates` | `Library/Caches/com.google.GeminiMacOS/Updates` | 同上 |
+| `google-updater-crx` | `Library/Application Support/Google/GoogleUpdater/crx_cache` | 多个 Google 应用共用；实测几乎为空 |
+| `agy-old` | `.local/bin/agy.*.old` | 本机目前没有样本，命名规则和回滚约定未知 |
+| `npx-cache` | `.npm/_npx` | 正在运行的 MCP 服务可能用着 |
+| `conda-pkgs` | `miniconda3/pkgs` 等 | 硬链接多，实际释放量远小于显示值 |
 
-conda 缓存第一版只显示不清理：硬链接导致实际释放量远小于显示值。
+更新包这几项，等本机真的出现一次更新包、核对过格式后，再逐个改成可执行。
 
-### 保留名单（默认不扫不删）
+M4 再加入大目录：MetalMax `build/`、Claude `vm_bundles`、Codex 与 Claude Code 会话记录、Android SDK 与模拟器、Office 等大应用、`Downloads`、超过 30 天未改动的 `node_modules`。
 
-微信、Edge、Chrome、Codex、antigravity 的应用缓存。名单放在配置里，可以修改。
+### 3.3 保留名单
 
-### B 档：只报告
+| 应用 | 路径前缀（相对 `Library/`，另有说明的除外） |
+|---|---|
+| 微信 | `Caches`、`Application Support`、`Containers`、`Group Containers` 下的 `com.tencent.xinWeChat*`、`*.com.tencent.xinWeChat*` |
+| Edge | `Caches/Microsoft Edge`、`Caches/com.microsoft.edgemac*`、`Caches/com.microsoft.EdgeUpdater`、`Application Support/Microsoft Edge`、`Application Support/Microsoft/EdgeUpdater` |
+| Chrome | `Caches/Google/Chrome`、`Caches/com.google.Chrome*`、`Application Support/Google/Chrome` |
+| Codex | `Caches/Codex`、`Caches/com.openai.codex*`、`Application Support/Codex`、`Application Support/com.openai.codex`；主目录 `.codex`、`.cache/codex-runtimes` |
+| antigravity | `Caches/com.google.antigravity*`、`Application Support/Antigravity`；主目录 `.antigravity*`、`.gemini` |
 
-MetalMax 工作区 `build/`、Claude `vm_bundles`、Codex 与 Claude Code 会话记录、Android SDK 与模拟器、Office 等大应用、`Downloads`、超过 30 天未改动的 `node_modules`。
+Chrome 自己的 `component_crx_cache`、`extensions_crx_cache` 和 `com.google.antigravity.ShipIt` 都服从保留名单。配置里可以增加保留项；内置项要改代码才能移除。
 
-### C 档：硬编码禁止
+### 3.4 禁区（硬编码）
 
-系统目录、钥匙串、iCloud Drive、照片、邮件、信息、`.ssh`、`.gnupg`、任何 `.git`、本仓库、微信数据目录。
+- 主目录以外的一切路径。
+- 主目录下：`Work`（含本仓库）、`Desktop`、`Documents`、`Downloads`、`Pictures`、`Movies`、`Music`、`.Trash`、`.ssh`、`.gnupg`、`.aws`、`.kube`。
+- `Library` 下：`Keychains`、`Mobile Documents`、`CloudStorage`、`Photos`、`Messages`、`Mail`、`Cookies`、`Preferences`、`Containers`、`Group Containers`、`Application Support/MobileSync`、`Application Support/iCleaner`。
+- 任何位置名为 `.git` 的文件或目录；候选项内部含有它时，整组跳过。
+
+判断顺序：**禁区 → 保留名单 → 规则**。比较路径时忽略大小写并统一 Unicode 写法。候选项是禁区或保留项的上级目录时同样拒绝。
 
 ## 4. 技术方案
 
 | 项 | 决定 |
 |---|---|
 | 形态 | SwiftUI 主窗口 + 菜单栏图标（显示剩余空间） |
-| 系统 | macOS 26，仅 arm64，Swift 6 严格并发 |
-| 工程 | **Swift Package Manager + 打包脚本**，不用 Xcode 和 XcodeGen |
-| 依赖 | 无第三方库 |
-| 网络 | App 不联网 |
-| 位置 | `MacOS/app-dev/CleanSweep/`（名称沿用手册，可改） |
-
-**为什么不用 Xcode**：本机只装了 Command Line Tools（Swift 6.3.3），没有 Xcode；磁盘只剩约 36G。已在临时目录验证：
-
-- SwiftUI、`@Observable`、`MenuBarExtra`、`glassEffect` 用 `swift build` 编译通过。
-- Swift Testing 直接 `swift test` 报 `no such module 'Testing'`；加上 Command Line Tools 里框架的搜索路径后测试通过，脚本会固定带上这些参数。
-
-代价：没有 SwiftUI 预览和 Instruments，图标只能用 `.icns`（不能用 Icon Composer 的分层图标）。
-
-**结构**
+| 系统 | macOS 26，仅 arm64，Swift 6 语言模式 |
+| 工程 | Swift Package Manager + 打包脚本，不用 Xcode |
+| 依赖与网络 | 无第三方库，不联网 |
+| 位置 | `iOS-Dev` 仓库的 `iCleaner/`，bundle ID `com.local.icleaner` |
+| 签名 | 自签名证书 `iCleaner Local Signing`，已建好并启用 |
 
 ```text
-CleanSweep/
-  Package.swift
-  Sources/CleanCore/   扫描、规则、SafetyGuard、快照、审计日志（不依赖界面）
-  Sources/CleanSweep/  SwiftUI 界面
+iCleaner/
+  Sources/CleanCore/     规则、扫描、SafetyGuard（不依赖界面）
+  Sources/iCleaner/      SwiftUI 界面
+  Sources/icleaner-cli/  只读命令行：icleaner-cli scan [--json]
   Tests/CleanCoreTests/
-  Resources/           规则 JSON、图标、Info.plist
-  scripts/             build.sh、test.sh、install.sh
-  AGENTS.md            安全规则（开发与评审共用）
+  Resources/ scripts/ docs/
+  AGENTS.md              安全规则（开发与评审共用）
 ```
 
-另提供命令行入口 `cleansweep scan --json`（只读），方便评审方和以后的对话直接核对扫描结果。
+规则写在代码里，不需要随包附带规则文件，因此没有“装好后找不到资源”的问题。
 
-**安全规则**
+### 4.1 安全规则
 
-- 所有删除只经过一个入口，默认演练（dry-run），界面确认后才真正执行。
-- 规则 JSON 只能在代码允许的根目录内收窄范围，不能扩大。
-- 不拼接执行 shell 命令。
-- 每次执行写审计日志到 `~/Library/Application Support/CleanSweep/logs/`。
-- 测试只在临时目录里构造假数据，不碰真实主目录。
+**路径**
 
-**签名与权限**：本机没有代码签名证书。临时签名（ad-hoc）每次重新构建都会变，已授予的“完全磁盘访问”会失效。建议你在“钥匙串访问”里建一个自签名的代码签名证书（M1 时我给步骤，由你操作）。第一版尽量做到不授权也能完成 A 档清理，缺权限的项目显示“无法读取”而不是 0。
+- 从主目录的目录句柄出发，按固定的路径分量逐级打开，任何一级是符号链接都拒绝，根目录也一样。
+- 拒绝空分量、`.`、`..`、含 `/` 的分量。
+- 符号链接默认不能作为处理对象。唯一例外是 Claude CLI 的版本链接：只移动链接本身，它指向的 bundle 作为独立对象另行校验，不从链接目标推导权限。
+- 不跨卷；不属于当前用户、带系统保护或锁定标记、类型不明的，一律跳过。
+
+**整棵子树**
+
+- 校验父目录不等于允许处理整棵子树。扫描时为每个候选项记录完整清单：相对路径、卷与文件 ID、类型、大小、修改时间、状态变更时间。
+- 子树里有 `.git`、读不到的目录、云端占位文件、挂载点或不明类型时，整组跳过。
+- 执行前重新枚举并与清单比对，多一项、少一项、变一项都跳过并要求重扫。
+- M3 执行时只处理清单内的对象，目录只在确认为空后移除，不做“剩下的一起递归删”。
+
+**规则与配置**
+
+- 可执行的范围和方式写死在代码里。配置文件 `~/Library/Application Support/iCleaner/config.json` 只能收窄：停用规则、多保留几个版本、延长静置时间、增加保留路径。
+- 配置里有未知字段、未知规则或放宽的值时，整份配置视为无效，所有项目只能看不能执行。
+
+**占用判断**：用系统接口读取进程的可执行文件路径和参数，不启动外部命令。结果分空闲、占用、未知三种，未知按占用处理。进程参数可能含密钥，只在内存里匹配，不显示、不记录。
+
+**iCloud**：进程启动时关闭“自动下载云端文件”，扫描只读元数据、不打开文件内容，遇到占位文件就跳过。
+
+**执行（M3）**
+
+- 删除类调用只出现在唯一的执行文件里，`test.sh` 静态检查。
+- 三种方式分开：只报告、进废纸篓、直接删除。确认界面按后两种分组，列出精确路径和大小，可逐条取消；直接删除注明无法撤销。
+- 进废纸篓失败就报错，不改成直接删除。
+- 审计日志用 JSON Lines 逐条落盘：动手前写计划，每项完成后写结果。日志写不进去就不开始；中途写失败就停止。权限 `0600`，保留最近 90 天。
+- 同一时间只执行一批；崩溃重启后只核对，不自动重做。
+
+**并发边界**：句柄逐级打开能防住父目录被替换，但最后一级名称在“核对”和“移动”之间仍有极短的窗口，系统没有“身份匹配才移动”的接口。本方案用占用判断和静置时间降低风险，不声称完全消除；也不防御本机上蓄意对抗的程序。
+
+### 4.2 大小口径
+
+- **占用**：按实际分配块统计，同一候选项内硬链接只算一次，与 `du` 一致。
+- **预计释放**：只算该文件独占的块。与其他克隆共享的块、在候选项之外还有硬链接的文件都不计入，所以是偏保守的估算。
+- **实际变化**：M3 执行前后各读一次卷剩余空间，单独显示，不与估算混用。
 
 ## 5. 分工
 
@@ -111,41 +158,54 @@ CleanSweep/
 | OpenAI API | UI 素材生成 |
 | Codex Astra-6.3 | 安全评审：删除路径、符号链接、竞态、测试缺口 |
 | Antigravity Neon | 方案与体验评审、并发和代码质量 |
-| 你 | 确认方案、创建证书、授予权限、首次真实清理的验收 |
+| 用户 | 授予权限、首次真实清理的验收 |
 
 **评审规则**
 
 - 评审方只读代码、跑临时目录里的测试，不改代码，不对真实主目录执行清理。
-- 意见写到 `docs/reviews/`，文件名如 `M2-review-codex-20270103.md`，按 Critical / High / Medium 分级。
-- 主开发逐条回应“已修复 / 不采纳及理由”。Critical 和 High 清零才进下一里程碑。
-- 调用方式默认用 `model-bridge`；M0 时确认两个指定模型在本机可用，不可用就告诉你，不自行换模型。
+- 意见写到 `docs/reviews/`，按 Critical / High / Medium 分级；主开发逐条回应“已修复 / 不采纳及理由”。Critical 和 High 清零才进下一里程碑。
+- 每个里程碑做完再送审。调用方式默认用 `model-bridge`，指定模型不可用就告诉用户，不自行换模型。
 
-**UI 素材**
-
-- 用 `Codex/openai-api/api.py image`（按 API 用量计费）。内容限于 App 图标和 2–3 张空状态插图；界面图标用系统 SF Symbols。
-- 先低质量出草稿给你选，定稿再用高质量。总量控制在 20 张以内，超出先问你。
-- 提示词只描述画面，不含本机路径或个人信息。
-- 仓库不收 ≥500KB 的图片：大图母版不入库（按仓库归档办法登记），入库的素材压到 500KB 以内。
+**UI 素材**：用 `api.py image`（按量计费），限 App 图标和 2–3 张空状态插图，界面图标用 SF Symbols。先出低质量草稿给用户选，总量 20 张以内。提示词不含本机路径和个人信息，入库图片小于 500KB。
 
 ## 6. 里程碑
 
 | 阶段 | 内容 | 验收标准 | 评审 |
 |---|---|---|---|
-| M0 方案 | 本文件过审 | 你确认第 7 节各项 | Astra、Neon 各一份意见 |
-| M1 骨架 | 工程、打包安装脚本、空界面、签名 | `/Applications` 里双击能启动，测试脚本通过 | — |
-| M2 扫描与防护（只读） | 规则引擎、大小统计、SafetyGuard、命令行扫描 | 大小与 `du` 抽查一致；禁区、链接穿越、保留名单测试通过；代码中尚无真实删除 | 两方评审，重点 |
-| M3 清理执行 | 演练、确认、删除、审计日志 | 假目录全流程通过；首次真实清理由你逐项确认 | 两方评审，重点 |
-| M4 报告与增长 | B 档报告、快照对比、交换文件提示 | 能指出两次扫描间增长最多的目录 | Neon |
-| M5 界面与素材 | 图标、插图、菜单栏、细节 | 你试用通过 | Neon |
+| M0 方案 | 本文件 | 两份评审已逐条回应 | 已完成 |
+| M1 骨架 | 工程、打包安装脚本、空界面、签名 | 双击能启动，测试通过，签名依据绑定证书 | 已完成 |
+| M2 扫描与防护（只读） | 规则引擎、大小统计、SafetyGuard、命令行扫描、扫描结果页 | 见 6.1 | 两方，重点 |
+| M3 清理执行 | 确认、执行、审计日志 | 见 6.2 | 两方，重点 |
+| M4 报告与增长 | 大目录报告、快照对比、交换文件提示 | 能指出两次扫描间增长最多的目录；只比较完整且口径相同的扫描；快照原子写入、限量保留；复制给 AI 的内容默认脱敏并可预览；交换文件提示写明阈值（默认 4 GB，可改） | Neon |
+| M5 界面与素材 | 图标、插图、菜单栏、细节 | 深浅色都正常；关窗后能从菜单栏重新打开；素材小于 500KB；用户试用通过 | Neon |
 
-做完 M3 就已经可以替代现在的手工例行清理。提交和推送只在你要求时做。
+### 6.1 M2 验收
 
-## 7. 需要你确认
+- 大小与 `du` 一致；另测包、稀疏文件、硬链接、克隆、无权限目录。
+- 链接穿越（父目录、根目录、末级）、大小写和 Unicode 变体、非法路径分量、嵌套 `.git`、保留名单、禁区全部有测试。
+- 配置放宽、未知字段、未知规则都被拒绝。
+- 清单比对能发现新增、删除、改写和替换。
+- 占用、锁、静置时间不足时跳过并说明原因；进程信息读不到时按占用处理。
+- 扫描可随时取消，取消后不产生结果。
+- 源码里没有删除类 API（`test.sh` 静态检查）。
 
-| 问题 | 我的建议 |
+### 6.2 M3 验收
+
+分两步，顺序不能颠倒：
+
+1. **假数据**：在临时目录跑通全流程。注入父目录替换、同名替换、预览后新增文件，外部哨兵文件必须原样不动。模拟日志写失败、废纸篓不可用、中途取消、重复点击。两方评审同一版本，Critical 和 High 清零。
+2. **真实数据**：用户在已安装的 App 里先看演练结果，再单选一项进废纸篓的低风险项目，验证能找回、日志正确。之后再由用户单独验收直接删除。清理后确认 `claude`、`cursor-agent`、`brew`、`npm` 仍能正常使用。
+
+做完 M3 就可以替代现在的手工例行清理。
+
+## 7. 已确认事项
+
+| 问题 | 结论 |
 |---|---|
-| App 名称 | `CleanSweep` |
+| App 名称与位置 | iCleaner，`iOS-Dev/iCleaner/` |
 | 不装 Xcode，用 SwiftPM | 是 |
-| 可重新生成的缓存直接删除（不进废纸篓） | 是，执行前列出清单确认 |
-| 自签名证书 | 建一个，避免反复授权 |
-| 菜单栏常驻 | 要，但不做后台自动清理 |
+| 可重新生成的缓存直接删除 | 是，确认后执行；其余进废纸篓 |
+| 自签名证书 | 已建好 |
+| 菜单栏常驻 | 是，不做后台自动清理 |
+| 提交与推送 | 可定期提交并推送，仓库公开 |
+| 评审时机 | 做完再送审（用户 2027-01-01 确认） |

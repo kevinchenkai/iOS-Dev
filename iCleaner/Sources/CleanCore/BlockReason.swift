@@ -1,0 +1,59 @@
+import Foundation
+
+/// 跳过、保留或拒绝某一项的原因
+public struct BlockReason: Hashable, Sendable {
+    public enum Code: String, Sendable {
+        // 路径与类型
+        case forbiddenPath, keptApp, userKept, symlinkInPath, unexpectedKind, crossVolume
+        case notOwned, locked, unknownType, unreadable, cloudPlaceholder, protectedInside, tooDeep
+        // 使用状态
+        case inUse, usageUnknown, changedRecently, updateInProgress
+        // 版本判断
+        case latestVersion, currentVersion, newerThanCurrent, currentVersionUnknown
+        case unrecognizedName, unlinkedBundle, sharedBundle, notFinished
+        // 配置与复核
+        case configInvalid, changedSinceScan
+    }
+
+    public let code: Code
+    public let detail: String?
+
+    public init(_ code: Code, _ detail: String? = nil) {
+        self.code = code
+        self.detail = detail
+    }
+
+    public var message: String {
+        let text = switch code {
+        case .forbiddenPath: "在禁区内"
+        case .keptApp: "在保留名单里"
+        case .userKept: "在你设置的保留路径里"
+        case .symlinkInPath: "路径里有符号链接"
+        case .unexpectedKind: "文件类型和预期不符"
+        case .crossVolume: "在另一个磁盘卷上"
+        case .notOwned: "不属于当前用户"
+        case .locked: "已锁定或受系统保护"
+        case .unknownType: "含有不明类型的文件"
+        case .unreadable: "有内容无法读取"
+        case .cloudPlaceholder: "含有未下载的云端文件"
+        case .protectedInside: "里面有受保护的内容"
+        case .tooDeep: "目录层级过深"
+        case .inUse: "正在使用"
+        case .usageUnknown: "无法确认是否正在使用"
+        case .changedRecently: "最近刚变动过"
+        case .updateInProgress: "可能正在更新"
+        case .latestVersion: "属于要保留的最新版本"
+        case .currentVersion: "当前启动的就是这个版本"
+        case .newerThanCurrent: "比当前版本新"
+        case .currentVersionUnknown: "找不到当前版本，无法判断哪些是旧版本"
+        case .unrecognizedName: "名称不符合预期格式"
+        case .unlinkedBundle: "没有对应的版本链接，可能正在安装"
+        case .sharedBundle: "与其他版本共用"
+        case .notFinished: "尚未下载完"
+        case .configInvalid: "配置文件无效，已停用所有清理"
+        case .changedSinceScan: "扫描之后发生了变化，请重新扫描"
+        }
+        guard let detail else { return text }
+        return "\(text)：\(detail)"
+    }
+}

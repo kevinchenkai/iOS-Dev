@@ -28,8 +28,7 @@ enum SidebarSection: String, CaseIterable, Identifiable {
 
     var placeholder: String {
         switch self {
-        case .overview: ""
-        case .clean: "扫描在 M2 完成，清理在 M3 完成。"
+        case .overview, .clean: ""
         case .report: "只列出大小和删除代价，不提供删除。M4 完成。"
         case .growth: "对比两次扫描，指出哪个目录变大了。M4 完成。"
         case .history: "每次清理的审计日志。M3 完成。"
@@ -50,9 +49,12 @@ struct MainView: View {
             .navigationSplitViewColumnWidth(min: 170, ideal: 190)
         } detail: {
             Group {
-                if selection == .overview {
+                switch selection {
+                case .overview:
                     OverviewView()
-                } else {
+                case .clean:
+                    CleanView()
+                case .report, .growth, .history:
                     ContentUnavailableView(
                         selection.title,
                         systemImage: selection.symbol,
@@ -79,7 +81,7 @@ struct OverviewView: View {
                 .monospacedDigit()
             if let space = disk.space {
                 ProgressView(value: space.usedFraction)
-                Text("共 \(space.totalBytes.formatted(.byteCount(style: .file)))，已用 \(space.usedFraction.formatted(.percent.precision(.fractionLength(0))))")
+                Text("共 \(space.totalBytes.formattedSize)，已用 \(space.usedFraction.formatted(.percent.precision(.fractionLength(0))))")
                     .foregroundStyle(.secondary)
             }
         }

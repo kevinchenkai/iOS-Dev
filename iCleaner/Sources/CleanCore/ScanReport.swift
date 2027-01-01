@@ -1,0 +1,134 @@
+import Foundation
+
+public enum ItemState: String, Sendable {
+    /// 可以处理，等待确认
+    case ready
+    /// 有问题，不能处理
+    case blocked
+    /// 按规则保留
+    case kept
+    /// 只显示大小
+    case reportOnly
+}
+
+/// 一个候选项。可能含多个处理对象（例如版本链接和它的实体），要么全部处理，要么都不处理。
+public struct ScanItem: Identifiable, Sendable {
+    public let ruleID: String
+    public let name: String
+    public let paths: [RelativePath]
+    public let state: ItemState
+    public let reasons: [BlockReason]
+    /// 每个处理对象的完整清单。保留的项不遍历，为空。
+    public let manifests: [TreeManifest]
+
+    public var id: String { ruleID + "/" + name }
+    public var allocatedBytes: Int64 { manifests.reduce(0) { $0 + $1.allocatedBytes } }
+    public var reclaimableBytes: Int64 { manifests.reduce(0) { $0 + $1.reclaimableBytes } }
+    public var fileCount: Int { manifests.reduce(0) { $0 + $1.fileCount } }
+    public var latestChange: Date? { manifests.map(\.latestChange).max()?.date }
+}
+
+public struct RuleResult: Identifiable, Sendable {
+    public enum Access: String, Sendable {
+        case readable, notFound, permissionDenied, blocked, disabled
+    }
+
+    public let rule: CleanRule
+    public let access: Access
+    /// 整条规则不能执行的原因
+    public let reasons: [BlockReason]
+    public let items: [ScanItem]
+
+    public var id: String { rule.id }
+}
+
+public struct ScanReport: Sendable {
+    public let startedAt: Date
+    public let duration: Duration
+    public let configProblem: RuleConfig.Invalid?
+    public let results: [RuleResult]
+
+    public var readyItems: [ScanItem] { results.flatMap(\.items).filter { $0.state == .ready } }
+    public var reclaimableBytes: Int64 { readyItems.reduce(0) { $0 + $1.reclaimableBytes } }
+}
+
+// MARK: - JSON
+
+extension ScanReport {
+    /// 供命令行和评审核对。路径以 `~/` 开头，不含用户名；不含文件清单。
+    public func json() throws -> Data {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
+        encoder.dateEncodingStrategy = .iso8601
+        return try encoder.encode(Output(self))
+    }
+
+    private struct Output: Encodable {
+        struct Reason: Encodable {
+            let code: String
+            let message: String
+            init(_ reason: BlockReason) { code = reason.code.rawValue; message = reason.message }
+        }
+
+        struct Item: Encodable {
+            let name: String
+            let paths: [String]
+            let state: String
+            let reasons: [Reason]
+            let allocatedBytes: Int64?
+            let reclaimableBytes: Int64?
+            let fileCount: Int?
+            let latestChange: Date?
+
+            init(_ item: ScanItem) {
+                name = item.name
+                paths = item.paths.map(\.displayPath)
+                state = item.state.rawValue
+                reasons = item.reasons.map(Reason.init)
+                // 没有遍历过的项不写大小，避免看成 0
+                let measured = !item.manifests.isEmpty
+                allocatedBytes = measured ? item.allocatedBytes : nil
+                reclaimableBytes = measured ? item.reclaimableBytes : nil
+                fileCount = measured ? item.fileCount : nil
+                latestChange = item.latestChange
+            }
+        }
+
+        struct Rule: Encodable {
+            let id: String
+            let title: String
+            let root: String
+            let action: String
+            let selectedByDefault: Bool
+            let accessStatus: String
+            let reasons: [Reason]
+            let items: [Item]
+
+            init(_ result: RuleResult) {
+                id = result.rule.id
+                title = result.rule.title
+                root = result.rule.root.displayPath
+                action = result.rule.action.rawValue
+                selectedByDefault = result.rule.selectedByDefault
+                accessStatus = result.access.rawValue
+                reasons = result.reasons.map(Reason.init)
+                items = result.items.map(Item.init)
+            }
+        }
+
+        let schemaVersion = 1
+        let startedAt: Date
+        let seconds: Double
+        let configProblem: String?
+        let reclaimableBytes: Int64
+        let rules: [Rule]
+
+        init(_ report: ScanReport) {
+            startedAt = report.startedAt
+            seconds = Double(report.duration.components.seconds) + Double(report.duration.components.attoseconds) / 1e18
+            configProblem = report.configProblem.map { "\($0)" }
+            reclaimableBytes = report.reclaimableBytes
+            rules = report.results.map(Rule.init)
+        }
+    }
+}
