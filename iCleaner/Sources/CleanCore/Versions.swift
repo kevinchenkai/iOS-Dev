@@ -20,7 +20,8 @@ struct ToolVersion: Hashable, Sendable {
     /// cursor-agent：`2026.10.16-e3cb207`。哈希没有先后含义，只比较日期。
     static func dated(_ name: String) -> ToolVersion? {
         let parts = name.split(separator: "-", omittingEmptySubsequences: false)
-        guard parts.count == 2, let numbers = numbers(parts[0]), numbers.count == 3, numbers[0] >= 2000,
+        guard parts.count == 2, parts[0].count == "2026.10.16".count, let numbers = numbers(parts[0]), numbers.count == 3, numbers[0] >= 2000,
+              DateComponents(calendar: Calendar(identifier: .gregorian), year: numbers[0], month: numbers[1], day: numbers[2]).isValidDate,
               !parts[1].isEmpty, parts[1].allSatisfy(\.isHexDigit) else { return nil }
         return ToolVersion(numbers: numbers)
     }
@@ -54,28 +55,11 @@ struct ToolVersion: Hashable, Sendable {
     }
 }
 
-/// 一个链接一路解析到底的结果。只用来判断谁在被使用，不用来定位要处理的文件。
-enum LinkResolution {
-    case resolved(String)
-    /// 链接断了，附上走到哪里断的
-    case broken(String)
-    case unreadable
-
-    init(path: String) {
-        var buffer = [CChar](repeating: 0, count: Int(PATH_MAX))
-        errno = 0
-        let isResolved = realpath(path, &buffer) != nil
-        let code = errno
-        let place = String(decoding: buffer.prefix { $0 != 0 }.map(UInt8.init(bitPattern:)), as: UTF8.self)
-        self = isResolved ? .resolved(place) : [ENOENT, ENOTDIR].contains(code) ? .broken(place) : .unreadable
-    }
-}
-
 /// 启动入口：`~/.local/bin` 等目录里的链接各自指向哪里
 struct LauncherIndex {
-    /// 能正常启动的入口，相对主目录。每个记录两个位置：链接上写的，以及一路解析到底的。
+    /// 能正常启动的入口经过的每一处，相对主目录
     private(set) var targets: [RelativePath] = []
-    /// 断开的、或指向的东西不能启动的入口
+    /// 断开的、或指向的东西不能启动的入口，经过的每一处
     private(set) var broken: [RelativePath] = []
     /// 有任何一处读不出来就为 false，此时不能判断哪些版本没人用
     private(set) var isComplete = true
@@ -93,15 +77,12 @@ struct LauncherIndex {
             }
             do {
                 for name in try handle.entryNames() where try handle.metadata(name).kind == .symlink {
-                    let written = Self.resolve(try handle.readLink(name), from: handle.path, home: home.path)
-                    switch LinkResolution(path: handle.path + "/" + name) {
-                    case .resolved(let place):
-                        let places = [written, Self.resolve(place, from: "/", home: home.path)].compactMap(\.self)
-                        if Self.isRunnable(place) { targets += places } else { broken += places }
-                    case .broken(let place):
-                        broken += [written, Self.resolve(place, from: "/", home: home.path)].compactMap(\.self)
-                    case .unreadable:
-                        isComplete = false
+                    let trace = LinkTrace(path: handle.path + "/" + name)
+                    let places = trace.places.compactMap { Self.relativePath($0, home: home.path) }
+                    switch trace.end {
+                    case .program: targets += places
+                    case .other, .broken: broken += places
+                    case .unreadable: isComplete = false
                     }
                 }
             } catch {
@@ -111,19 +92,14 @@ struct LauncherIndex {
         }
     }
 
-    private static func isRunnable(_ path: String) -> Bool {
-        var st = stat()
-        return lstat(path, &st) == 0 && FileNode(st).isRunnable
-    }
-
-    /// 只按字面计算链接目标，不访问文件；主目录以外的目标与规则无关，返回 nil
-    static func resolve(_ target: String, from directory: String, home: String) -> RelativePath? {
-        let parts = lexicalComponents(target, from: directory)
-        let homeParts = home.split(separator: "/").map(String.init)
+    /// 主目录以外的位置与规则无关，返回 nil
+    static func relativePath(_ place: String, home: String) -> RelativePath? {
+        let parts = place.split(separator: "/").map(String.init), homeParts = home.split(separator: "/").map(String.init)
         guard parts.count > homeParts.count, zip(homeParts, parts).allSatisfy(isSameName) else { return nil }
         return try? RelativePath(Array(parts.dropFirst(homeParts.count)))
     }
 
+    /// 只按字面计算，不访问文件
     static func lexicalComponents(_ target: String, from directory: String) -> [String] {
         var parts: [String] = []
         for part in ((target.hasPrefix("/") ? "" : directory + "/") + target).split(separator: "/") where part != "." {
@@ -181,8 +157,13 @@ struct GradleProjects {
                 let kind = try listed ?? directory.metadata(name).kind
                 if kind == .directory, depth < Self.maximumDepth {
                     try visit(directory.openChild(name), depth: depth + 1)
-                } else if kind == .file, name == "gradle-wrapper.properties" {
-                    if let version = Self.version(in: String(decoding: try directory.readFile(name), as: UTF8.self)) { versions.insert(version) } else { isComplete = false }
+                } else if normalizedName(name) == "gradle-wrapper.properties" {
+                    // 是链接时也读不到内容，同样算看不懂
+                    guard kind == .file, let version = Self.version(in: String(decoding: try directory.readFile(name), as: UTF8.self)) else {
+                        isComplete = false
+                        continue
+                    }
+                    versions.insert(version)
                 }
             } catch FileSystemError.crossesVolume {
                 continue
@@ -193,14 +174,34 @@ struct GradleProjects {
     }
 
     /// `distributionUrl=https\://services.gradle.org/distributions/gradle-9.8.2-all.zip`
-    /// 只认官方的标准写法；重复、续行、自定义发行包都当作看不懂。
+    /// 只认没有歧义的标准写法。重复、续行、转义的键、带查询串的地址、自定义发行包都当作看不懂。
     static func version(in properties: String) -> ToolVersion? {
-        let lines = properties.split(whereSeparator: \.isNewline).map { $0.trimmingCharacters(in: .whitespaces) }
-        guard !lines.contains(where: { $0.hasSuffix("\\") }) else { return nil }
-        let urls = lines.filter { $0.prefix { !"=: \t".contains($0) } == "distributionUrl" }
-        guard urls.count == 1, let file = urls[0].split(separator: "/").last else { return nil }
-        let parts = file.split(separator: "-", omittingEmptySubsequences: false)
-        guard parts.count == 3, parts[0] == "gradle", ["bin.zip", "all.zip"].contains(parts[2]) else { return nil }
-        return ToolVersion.gradle(String(parts[1]))
+        // 这些字符在 Java 和 Swift 里的换行含义不同
+        let ambiguous: Set<Unicode.Scalar> = ["\0", "\u{B}", "\u{C}", "\u{85}", "\u{2028}", "\u{2029}"]
+        guard !properties.unicodeScalars.contains(where: ambiguous.contains) else { return nil }
+
+        var urls: [Substring] = []
+        for line in properties.split(whereSeparator: \.isNewline).map({ $0.trimmingCharacters(in: .whitespaces) }) {
+            guard !line.hasSuffix("\\") else { return nil }
+            if line.hasPrefix("#") || line.hasPrefix("!") { continue }
+            let key = line.prefix { !"=: \t".contains($0) }
+            guard !key.contains("\\") else { return nil }
+            if key == "distributionUrl" { urls.append(line.dropFirst(key.count)) }
+        }
+        guard urls.count == 1 else { return nil }
+        let blank: (Character) -> Bool = { " \t".contains($0) }
+        var url = urls[0].drop(while: blank)
+        if let separator = url.first, "=:".contains(separator) { url = url.dropFirst().drop(while: blank) }
+
+        let plain = url.replacing("\\:", with: ":")
+        guard plain.hasPrefix("https://"), !plain.contains(where: { "\\?#% \t".contains($0) }), let file = plain.split(separator: "/").last else { return nil }
+        return distribution(file).flatMap { ["bin.zip", "all.zip"].contains($0.kind) ? ToolVersion.gradle($0.version) : nil }
+    }
+
+    /// 拆开 `gradle-<版本>-<类型>`，多一段少一段都不认
+    static func distribution(_ name: some StringProtocol) -> (version: String, kind: String)? {
+        let parts = name.split(separator: "-", omittingEmptySubsequences: false)
+        guard parts.count == 3, parts[0] == "gradle" else { return nil }
+        return (String(parts[1]), String(parts[2]))
     }
 }

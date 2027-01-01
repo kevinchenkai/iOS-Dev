@@ -38,7 +38,6 @@ private struct InstalledVersion {
     let isCurrent: Bool
     /// 实体文件都在。断链或没装完的不能算数，否则会挤占保留名额。
     let isComplete: Bool
-    var isShared = false
 }
 
 /// 列出根目录下的候选项，并判断哪些版本要保留。只读。
@@ -89,10 +88,12 @@ struct CandidateSelector {
         return selection
     }
 
-    /// 和启动入口放在一起的文件。被入口指向的由扫描器统一保留；入口读不全时整条规则不执行。
+    /// 和启动入口放在一起的旧程序。不能启动的说不清是什么，跳过；被入口指向的由扫描器统一保留。
     private func launcherFiles(matching: CleanRule.NameFilter) throws -> Selection {
         var selection = try children(kinds: [.file], listsOthers: false, matching: matching)
-        if !launchers.isComplete { selection.ruleReasons.append(BlockReason(.currentVersionUnknown)) }
+        for index in selection.candidates.indices where try !root.isRunnable(selection.candidates[index].name) {
+            selection.candidates[index].verdict = .blocked(BlockReason(.unrecognizedName))
+        }
         return selection
     }
 
@@ -131,8 +132,7 @@ struct CandidateSelector {
             }
         }
         found.sort { $0.changed > $1.changed }
-        // 时间相同的分不出先后，一起保留
-        let oldestKept = found.prefix(keepLatest).last?.changed
+        let oldestKept = Self.oldestKept(found.map(\.changed), keeping: keepLatest)
         for entry in found {
             var candidate = Candidate(name: entry.name, targets: [.init(components: [entry.name], kind: .directory)])
             if let oldestKept, entry.changed >= oldestKept { candidate.verdict = .kept(BlockReason(.latestVersion)) }
@@ -141,14 +141,20 @@ struct CandidateSelector {
         return selection
     }
 
+    /// 不早于这个时间的都保留。时间相同的分不出先后，一起保留，所以可能比 `count` 多。
+    static func oldestKept(_ changes: [Timestamp], keeping count: Int) -> Timestamp? {
+        changes.sorted { $0 > $1 }.prefix(count).last
+    }
+
     // MARK: - 按版本
 
     /// 保留当前的、最新的、不比当前旧的，其余为候选。
     /// 有多个入口时以最旧的那个为准：比它新的都可能是某个入口准备切换过去的版本。
-    private func retain(_ versions: [InstalledVersion], into selection: inout Selection) {
+    private func retain(_ versions: [InstalledVersion], users: LinkUsers, into selection: inout Selection) {
+        if !users.isComplete { selection.ruleReasons.append(BlockReason(.linksUnreadable)) }
         let current = versions.filter(\.isCurrent)
         // 入口指向的版本必须真实完整，否则不知道清掉旧版后还剩什么能用
-        guard launchers.isComplete, !launchers.hasBroken(inside: rule.root), !current.isEmpty, current.allSatisfy(\.isComplete) else {
+        guard !launchers.hasBroken(inside: rule.root), !current.isEmpty, current.allSatisfy(\.isComplete) else {
             selection.ruleReasons.append(BlockReason(.currentVersionUnknown))
             selection.candidates += versions.map {
                 Candidate(name: $0.name, targets: $0.targets, verdict: $0.isComplete ? .candidate : .blocked(BlockReason(.incompleteInstall)))
@@ -172,7 +178,7 @@ struct CandidateSelector {
                 .kept(BlockReason(.sameDateAsCurrent))
             } else if let oldestKept, !isOlder(version.version, than: oldestKept) {
                 .kept(BlockReason(.latestVersion))
-            } else if version.isShared {
+            } else if users.hasOthers(using: version.targets) {
                 .blocked(BlockReason(.sharedBundle))
             } else {
                 .candidate
@@ -185,11 +191,10 @@ struct CandidateSelector {
     private func claudeVersions() throws -> Selection {
         var selection = Selection()
         var versions: [InstalledVersion] = []
-        var bundleOf: [String: String] = [:]
         let launched = launchers.targets(inside: rule.root)
 
         let names = try entries(root)
-        let references = try linkReferences(names)
+        let users = try linkUsers()
         for name in names where normalizedName(name) != "bundles" {
             let node = try root.metadata(name)
             let target = node.kind == .symlink ? try? RelativePath(root.readLink(name)) : nil
@@ -200,10 +205,9 @@ struct CandidateSelector {
             if node.kind == .file {
                 versions.append(InstalledVersion(
                     name: name, version: version, targets: [.init(components: [name], kind: .file)],
-                    isCurrent: launched.contains { $0[0] == normalizedName(name) }, isComplete: node.isRunnable
+                    isCurrent: launched.contains { $0[0] == normalizedName(name) }, isComplete: try root.isRunnable(name)
                 ))
             } else if let target, let bundle = Self.bundleName(linkTarget: target, version: name) {
-                bundleOf[name] = normalizedName(bundle)
                 versions.append(InstalledVersion(
                     name: name, version: version,
                     targets: [.init(components: [name], kind: .symlink), .init(components: ["bundles", bundle], kind: .directory)],
@@ -216,43 +220,68 @@ struct CandidateSelector {
                 selection.candidates.append(.blocked(name, .unrecognizedName))
             }
         }
-        for index in versions.indices {
-            let name = versions[index].name
-            versions[index].isShared = references.counts[normalizedName(name)] != nil || bundleOf[name].map { references.counts["bundles/" + $0, default: 0] > 1 } ?? false
-        }
-        retain(versions, into: &selection)
-        if !references.isComplete { selection.ruleReasons.append(BlockReason(.currentVersionUnknown)) }
+        retain(versions, users: users, into: &selection)
 
-        if names.contains("bundles") {
-            for bundle in try entries(root.openChild("bundles")) where references.counts["bundles/" + normalizedName(bundle)] == nil {
+        if let bundles = names.first(where: { isSameName($0, "bundles") }) {
+            for bundle in try entries(root.openChild(bundles)) where !users.hasVersion(using: bundle) {
                 selection.candidates.append(.blocked("bundles/" + bundle, .unlinkedBundle))
             }
         }
         return selection
     }
 
-    /// 版本目录和 `bundles` 里的每个链接最终落在哪个条目上，各有几个。
-    /// 看不懂的、绕了几层的、断开的都要算，它们同样依赖实体。
-    private func linkReferences(_ names: [String]) throws -> (counts: [String: Int], isComplete: Bool) {
-        var counts: [String: Int] = [:]
+    /// 版本目录里每个条目被哪些其他条目里的链接用到
+    private struct LinkUsers {
+        fileprivate var users: [String: Set<String>] = [:]
         var isComplete = true
-        func visit(_ directory: DirectoryHandle, _ names: [String]) throws {
-            for name in names where try directory.metadata(name).kind == .symlink {
-                switch LinkResolution(path: directory.path + "/" + name) {
-                case .unreadable: isComplete = false
-                case .resolved(let place), .broken(let place):
-                    guard let inside = LauncherIndex.resolve(place, from: "/", home: root.path)?.components.map(normalizedName) else { continue }
-                    let entry = inside[0] == "bundles" && inside.count > 1 ? "bundles/" + inside[1] : inside[0]
-                    counts[entry, default: 0] += 1
+
+        /// 条目是版本目录的直属子项；`bundles` 里的再细分一层
+        static func entry(_ components: [String]) -> String {
+            let names = components.prefix(2).map(normalizedName)
+            return names.count > 1 && names[0] == "bundles" ? "bundles/" + names[1] : names[0]
+        }
+
+        func hasOthers(using targets: [Candidate.Target]) -> Bool {
+            let own = Set(targets.map { Self.entry($0.components) })
+            return own.contains { !users[$0, default: []].isSubset(of: own) }
+        }
+
+        func hasVersion(using bundle: String) -> Bool {
+            users[Self.entry(["bundles", bundle]), default: []].contains { !$0.hasPrefix("bundles/") }
+        }
+    }
+
+    /// 查遍整个版本目录里的链接，包括要保留的版本内部。看不懂的、绕了几层的、断开的都算，它们同样依赖实体。
+    private func linkUsers() throws -> LinkUsers {
+        var result = LinkUsers()
+        func visit(_ directory: DirectoryHandle, _ components: [String]) throws {
+            try Task.checkCancellation()
+            guard components.count < 100 else { return result.isComplete = false }
+            for (name, listed) in try directory.entries() {
+                let path = components + [name]
+                do {
+                    switch try listed ?? directory.metadata(name).kind {
+                    case .directory:
+                        try visit(directory.openChild(name), path)
+                    case .symlink:
+                        let trace = LinkTrace(path: directory.path + "/" + name)
+                        if trace.end == .unreadable { result.isComplete = false }
+                        let source = LinkUsers.entry(path)
+                        for place in trace.places {
+                            guard let inside = LauncherIndex.relativePath(place, home: root.path) else { continue }
+                            let used = LinkUsers.entry(inside.components)
+                            if used != source { result.users[used, default: []].insert(source) }
+                        }
+                    case .file, .other:
+                        break
+                    }
+                } catch is FileSystemError {
+                    result.isComplete = false
                 }
             }
         }
-        try visit(root, names)
-        if names.contains("bundles") {
-            let bundles = try root.openChild("bundles")
-            try visit(bundles, entries(bundles))
-        }
-        return (counts, isComplete)
+        try visit(root, [])
+        return result
     }
 
     /// 只认 `bundles/<同一版本>@…/…` 这种相对链接，其余写法都当作看不懂
@@ -267,6 +296,7 @@ struct CandidateSelector {
         var selection = Selection()
         var versions: [InstalledVersion] = []
         let current = Set(launchers.targets(inside: rule.root).map { $0[0] })
+        let users = try linkUsers()
 
         for name in try entries(root) {
             let isStaged = name.hasPrefix(".")
@@ -280,6 +310,7 @@ struct CandidateSelector {
             if isStaged, !isCurrent {
                 // 明确没有启动文件，才是没下载完的残留；有但不正常的不能当作没有
                 switch program {
+                case .missing where users.hasOthers(using: targets): selection.candidates.append(.blocked(name, .sharedBundle))
                 case .missing: selection.candidates.append(Candidate(name: name, targets: targets))
                 case .valid: selection.candidates.append(.blocked(name, .unrecognizedName))
                 case .invalid: selection.candidates.append(.blocked(name, .incompleteInstall))
@@ -288,7 +319,7 @@ struct CandidateSelector {
                 versions.append(InstalledVersion(name: name, version: version, targets: targets, isCurrent: isCurrent, isComplete: program == .valid))
             }
         }
-        retain(versions, into: &selection)
+        retain(versions, users: users, into: &selection)
         if try isCursorUpdating() { selection.ruleReasons.append(BlockReason(.updateInProgress)) }
         return selection
     }
@@ -317,10 +348,10 @@ struct CandidateSelector {
             }
             versions.append(InstalledVersion(
                 name: name, version: version, targets: [.init(components: [name], kind: .file)],
-                isCurrent: current.contains(normalizedName(name)), isComplete: node.isRunnable
+                isCurrent: current.contains(normalizedName(name)), isComplete: try root.isRunnable(name)
             ))
         }
-        retain(versions, into: &selection)
+        retain(versions, users: try linkUsers(), into: &selection)
         return selection
     }
 
@@ -332,7 +363,7 @@ struct CandidateSelector {
 
     private func program(at components: [String]) -> ProgramState {
         do {
-            return try root.openDescendant(components.dropLast()).metadata(components.last!).isRunnable ? .valid : .invalid
+            return try root.openDescendant(components.dropLast()).isRunnable(components.last!) ? .valid : .invalid
         } catch FileSystemError.notFound {
             return .missing
         } catch {
@@ -357,8 +388,7 @@ struct CandidateSelector {
         }
         try collect(["caches"]) { $0 }
         try collect(["wrapper", "dists"]) { name in
-            let parts = name.split(separator: "-")
-            return parts.count == 3 && parts[0] == "gradle" && ["bin", "all"].contains(parts[2]) ? String(parts[1]) : nil
+            GradleProjects.distribution(name).flatMap { ["bin", "all"].contains($0.kind) ? $0.version : nil }
         }
         try collect(["daemon"]) { $0 }
 
@@ -368,13 +398,23 @@ struct CandidateSelector {
         let names = targets.keys.sorted { ToolVersion.gradle($0)!.compare(ToolVersion.gradle($1)!) == .orderedAscending }
 
         // 有项目看不懂，就说不清哪些版本在用；一个项目都没找到，也不能断定旧版本没人用
-        if !projects.isComplete || (!inUse && used.isEmpty) { selection.ruleReasons.append(BlockReason(.currentVersionUnknown)) }
+        if !projects.isComplete || used.isEmpty { selection.ruleReasons.append(BlockReason(.currentVersionUnknown)) }
 
         if inUse {
             for name in names where isUsed(name) { selection.candidates.append(Candidate(name: name, targets: targets[name]!)) }
             for shared in ["modules-2", "build-cache-1"] {
-                guard let caches = try? root.openChild("caches"), let node = try? caches.metadata(shared), node.kind == .directory else { continue }
-                selection.candidates.append(Candidate(name: shared, targets: [.init(components: ["caches", shared], kind: .directory)]))
+                do {
+                    let kind = try root.openChild("caches").metadata(shared).kind
+                    selection.candidates.append(
+                        kind == .directory
+                            ? Candidate(name: shared, targets: [.init(components: ["caches", shared], kind: kind)])
+                            : .blocked(shared, .unexpectedKind)
+                    )
+                } catch FileSystemError.notFound {
+                    continue
+                } catch is FileSystemError {
+                    selection.candidates.append(.blocked(shared, .unreadable))
+                }
             }
             return selection
         }

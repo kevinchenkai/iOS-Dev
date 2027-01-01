@@ -39,7 +39,10 @@ import Testing
     }
 
     @Test func unknownUsageBlocksRule() async throws {
-        #expect(try await fake.scanner().scan("gradle-unused").reasons.map(\.code) == [.currentVersionUnknown])
+        // 没有 Work、有 Work 但没有项目，都说不清谁在用，公共缓存也不能清
+        for rule in ["gradle-unused", "gradle-in-use"] { #expect(try await fake.scanner().scan(rule).reasons.map(\.code) == [.currentVersionUnknown]) }
+        try fake.directory("Work/empty")
+        for rule in ["gradle-unused", "gradle-in-use"] { #expect(try await fake.scanner().scan(rule).names(.ready).isEmpty) }
         try project("a", "9.8.2")
         #expect(try await fake.scanner().scan("gradle-unused").names(.ready) == ["8.11.1"])
         // 有一个项目看不懂，就不能断定旧版本没人用
@@ -54,7 +57,38 @@ import Testing
         #expect(try await fake.scanner().scan("gradle-unused").names(.ready).isEmpty)
     }
 
-    @Test func oversizedOrLinkedPropertiesBlockRule() async throws {
+    /// 大小写不同的文件名，Gradle 一样能读到
+    @Test func wrapperNameIgnoresCase() async throws {
+        try project("a", "9.8.2")
+        try fake.text("Work/b/gradle/wrapper/GRADLE-WRAPPER.PROPERTIES", "distributionUrl=https\\://x/gradle-8.11.1-bin.zip")
+        let result = try await fake.scanner().scan("gradle-unused")
+        #expect(result["8.11.1"]?.codes == [.usedByProject])
+    }
+
+    @Test func linkedPropertiesBlockRule() async throws {
+        try project("a", "9.8.2")
+        try fake.link("Work/b/gradle/wrapper/gradle-wrapper.properties", to: "../../../a/gradle/wrapper/gradle-wrapper.properties")
+        #expect(try await fake.scanner().scan("gradle-unused").names(.ready).isEmpty)
+        #expect(try await fake.scanner().scan("gradle-in-use").names(.ready).isEmpty)
+    }
+
+    /// 名字多出几个横线，不是 Gradle 自己建的目录
+    @Test func oddDistributionDirectoryIsLeftOut() async throws {
+        try project("a", "9.8.2")
+        try fake.file(".gradle/wrapper/dists/gradle--8.11.1--bin-/notes")
+        #expect(try await fake.scanner().scan("gradle-unused")["8.11.1"]?.paths.map(\.description) == [
+            ".gradle/caches/8.11.1", ".gradle/wrapper/dists/gradle-8.11.1-bin", ".gradle/daemon/8.11.1",
+        ])
+    }
+
+    @Test func linkedSharedCacheIsListedAsBlocked() async throws {
+        try project("a", "9.8.2")
+        try FileManager.default.moveItem(atPath: fake.path(".gradle/caches/modules-2"), toPath: fake.path("elsewhere"))
+        try fake.link(".gradle/caches/modules-2", to: "../../elsewhere")
+        #expect(try await fake.scanner().scan("gradle-in-use")["modules-2"]?.codes == [.unexpectedKind])
+    }
+
+    @Test func oversizedPropertiesBlockRule() async throws {
         try project("a", "9.8.2")
         let official = "distributionUrl=https\\://services.gradle.org/distributions/gradle-9.8.2-all.zip\n"
         try fake.text("Work/b/gradle/wrapper/gradle-wrapper.properties", official + String(repeating: "#", count: 70_000))
@@ -102,7 +136,17 @@ import Testing
         #expect(result["notes"]?.codes == [.unrecognizedName])
 
         let cursor = RunningProcess(id: 4, path: "/Applications/Cursor.app/Contents/MacOS/Cursor")
-        #expect(try await fake.scanner(processes: [cursor]).scan("cursor-code-cache")[names[0]]?.codes == [.appRunning])
+        let waiting = try await fake.scanner(processes: [cursor]).scan("cursor-code-cache")
+        #expect(waiting[names[0]]?.codes == [.appRunning])
+        #expect(waiting.waitingBytes == result[names[0]]?.reclaimableBytes)
+        #expect(result.waitingBytes == 0)
+    }
+
+    /// 时间相同的分不出先后，都留着
+    @Test func sameTimeIsKeptTogether() {
+        let times = [5, 9, 5, 1].map { Timestamp(timespec(tv_sec: $0, tv_nsec: 0)) }
+        #expect(CandidateSelector.oldestKept(times, keeping: 2) == times[0])
+        #expect(CandidateSelector.oldestKept([], keeping: 2) == nil)
     }
 }
 
@@ -162,7 +206,7 @@ import Testing
         for name in ["agy.123.old", "agy.124.old"] { try fake.program(".local/bin/" + name) }
         try fake.link(".local/bin/agy", to: "agy.123.old")
         let result = try await fake.scanner().scan("agy-old")
-        #expect(result["agy.123.old"]?.codes == [.currentVersion])
+        #expect(result["agy.123.old"]?.codes == [.usedByLauncher])
         #expect(result["agy.124.old"]?.state == .ready)
     }
 
@@ -177,9 +221,13 @@ import Testing
     }
 
     @Test func onlyOldAgyIsListed() async throws {
-        for name in ["agy", "agy.old", "agy.123.old", "agy.notes", "other.old"] { try fake.file(".local/bin/" + name) }
+        for name in ["agy", "agy.old", "agy.123.old", "agy.notes", "other.old"] { try fake.program(".local/bin/" + name) }
+        // 不能启动，说不清是什么
+        try fake.file(".local/bin/agy.notes.old")
         let result = try await fake.scanner().scan("agy-old")
-        #expect(result.items.map(\.name) == ["agy.123.old"])
+        #expect(result.names(.ready) == ["agy.123.old"])
+        #expect(result.items.count == 2)
+        #expect(result["agy.notes.old"]?.codes == [.unrecognizedName])
         #expect(!result.rule.tier.selectedByDefault)
     }
 }

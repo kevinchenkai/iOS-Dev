@@ -54,6 +54,7 @@ public struct CleanScanner: Sendable {
         rules: [CleanRule] = RuleCatalog.all,
         onProgress: (@Sendable (Int, CleanRule) -> Void)? = nil
     ) async throws -> ScanReport {
+        try Task.checkCancellation()
         guard CloudFiles.disableAutomaticDownload() else { throw ScanError.cloudProtectionUnavailable }
         let clock = ContinuousClock()
         let start = clock.now
@@ -109,8 +110,7 @@ private struct Pass {
     let snapshot: ProcessSnapshot
     let launchers: LauncherIndex
     let inspector: TreeInspector
-    /// 每个进程牵涉到的位置，已统一写法，避免每个候选项重复计算
-    private let processes: [(places: [String], arguments: [String], process: RunningProcess)]
+    private let processes: [ProcessFootprint]
     private let gradleProjects: Lazy<GradleProjects>
 
     init(environment: CleanScanner.Environment) {
@@ -123,7 +123,7 @@ private struct Pass {
         snapshot = environment.processes.snapshot()
         launchers = LauncherIndex(directories: environment.launcherDirectories, home: home)
         inspector = TreeInspector(home: home, policy: PathPolicy(userKept: config.keepPaths), userID: environment.userID)
-        processes = snapshot.processes.map { (Self.places($0), $0.arguments.map(normalizedName), $0) }
+        processes = snapshot.processes.map(ProcessFootprint.init)
         gradleProjects = Lazy { [home] in try GradleProjects(home: home) }
     }
 
@@ -178,6 +178,8 @@ private struct Pass {
         var reasons: [BlockReason] = []
         if configProblem != nil { reasons.append(BlockReason(.configInvalid)) }
         if !snapshot.isComplete { reasons.append(BlockReason(.usageUnknown)) }
+        // 漏掉的入口可能指向任何一个候选项，所以每条规则都要拦
+        if !launchers.isComplete { reasons.append(BlockReason(.launchersUnreadable)) }
         if let process = snapshot.processes.first(where: { process in rule.tools.contains { $0.matches(process, now: now) } }) {
             reasons.append(BlockReason(.inUse, "\(process.name)（进程 \(process.id)）"))
         }
@@ -199,7 +201,7 @@ private struct Pass {
         case .blocked(let reason): reasons.append(reason)
         case .candidate:
             // 不管哪条规则，启动入口指向的东西都不能动
-            if rule.tier != .viewOnly, paths.contains(where: launchers.refers(to:)) { return item(.kept, [BlockReason(.currentVersion)]) }
+            if rule.tier != .viewOnly, paths.contains(where: launchers.refers(to:)) { return item(.kept, [BlockReason(.usedByLauncher)]) }
         }
 
         var manifests: [TreeManifest] = []
@@ -228,23 +230,8 @@ private struct Pass {
         return item(reasons.isEmpty && !manifests.isEmpty ? .ready : .blocked, reasons, manifests)
     }
 
-    /// 可执行文件、当前目录在处理对象里面，或者启动参数提到了里面的文件（例如 `node <版本目录>/index.js`）
     private func processRunning(inside path: RelativePath) -> RunningProcess? {
-        let target = normalizedName(home.path + "/" + path.description)
-        return processes.first { entry in
-            entry.places.contains { $0 == target || $0.hasPrefix(target + "/") }
-                || entry.arguments.contains { $0 == target || $0.contains(target + "/") }
-        }?.process
-    }
-
-    /// 参数可能是相对路径，也可能写成 `--选项=路径` 或用冒号隔开的一串，都还原成完整路径
-    private static func places(_ process: RunningProcess) -> [String] {
-        let fromArguments = process.arguments.flatMap { argument in
-            argument.split(whereSeparator: { "=:".contains($0) }).map { piece in
-                "/" + LauncherIndex.lexicalComponents(String(piece), from: process.workingDirectory).joined(separator: "/")
-            }
-        }
-        return ([process.path, process.workingDirectory] + fromArguments).map(normalizedName)
+        processes.first { $0.touches(path, home: home) }?.process
     }
 }
 

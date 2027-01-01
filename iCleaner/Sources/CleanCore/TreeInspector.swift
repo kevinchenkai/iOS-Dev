@@ -162,15 +162,16 @@ struct TreeInspector {
         }
 
         /// 包内部常有 `Versions/Current` 这类相对链接，不算问题；指向外面的才拦。
-        /// 只按字面判断，所以 `..` 只能出现在开头：名称后面再接 `..` 时，那个名称可能是链接，实际会走到别处。
+        /// 这里是放行判断，必须能严格证明：`..` 只能出现在开头（名称后面再接 `..` 时，那个名称可能是链接），
+        /// 而且退回的层数不能超出处理对象；绝对路径要求写法完全一致。
         private func linkStaysInside(path: String, name: String, in directory: DirectoryHandle) -> Bool {
             guard let target = try? directory.readLink(name) else { return false }
             let steps = target.split(separator: "/").filter { $0 != "." }
-            guard !steps.drop(while: { $0 == ".." }).contains("..") else { return false }
-            let location = (itemPath + "/" + path as NSString).deletingLastPathComponent
-            let item = itemPath.split(separator: "/").map(String.init)
-            let parts = LauncherIndex.lexicalComponents(target, from: location)
-            return parts.count >= item.count && zip(item, parts).allSatisfy(isSameName)
+            let names = steps.drop { $0 == ".." }
+            guard !names.contains("..") else { return false }
+            if target.hasPrefix("/") { return steps.count == names.count && ("/" + names.joined(separator: "/") + "/").hasPrefix(itemPath + "/") }
+            let depth = path.split(separator: "/").count - 1
+            return steps.count - names.count <= depth
         }
 
         private mutating func count(_ node: FileNode, in directory: DirectoryHandle, name: String) {

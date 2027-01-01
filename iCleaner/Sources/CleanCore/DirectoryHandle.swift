@@ -152,6 +152,11 @@ public final class DirectoryHandle: Sendable {
         return found.sorted { $0.name < $1.name }
     }
 
+    /// 是不是当前用户能启动的程序
+    func isRunnable(_ name: String) throws -> Bool {
+        try metadata(name).isProgramFile && faccessat(descriptor, name, X_OK, AT_EACCESS | AT_SYMLINK_NOFOLLOW) == 0
+    }
+
     /// 读取一个小文件的全部内容，不跟随链接；不是普通文件、不属于当前用户或超过上限都算失败。
     /// 只用来读 iCleaner 自己的配置和项目的 Gradle 配置。
     func readFile(_ name: String, limit: Int = 64 * 1024) throws -> Data {
@@ -165,6 +170,9 @@ public final class DirectoryHandle: Sendable {
         guard st.st_mode & S_IFMT == S_IFREG, st.st_uid == getuid() else { throw FileSystemError.failed(filePath, code: EFTYPE) }
         guard let data = try? file.read(upToCount: limit + 1) ?? Data() else { throw FileSystemError.failed(filePath, code: EIO) }
         guard data.count <= limit else { throw FileSystemError.failed(filePath, code: EFBIG) }
+        // 长度对不上，或读的时候文件变了，内容就不可信
+        var after = stat()
+        guard fstat(fd, &after) == 0, FileNode(after) == FileNode(st), data.count == Int(st.st_size) else { throw FileSystemError.changed(filePath) }
         return data
     }
 

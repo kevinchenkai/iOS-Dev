@@ -8,16 +8,16 @@ B='(^|[^[:alnum:]_])'
 E='([^[:alnum:]_]|$)'
 # 名字足够特别：出现就拦，包括赋值给变量、带模块名前缀的写法
 ANYWHERE='removeItem|trashItem|moveItem|copyItem|linkItem|replaceItem|replaceItemAt|recycle|createDirectory|createFile|createSymbolicLink|setAttributes|setResourceValues'
-ANYWHERE="$ANYWHERE|unlink|unlinkat|rmdir|removefile|removefileat|renameat|renamex_np|renameatx_np|ftruncate|clonefile|clonefileat|fclonefileat|copyfile|fcopyfile|linkat|symlinkat"
+ANYWHERE="$ANYWHERE|unlink|unlinkat|rmdir|truncate|Process|removefile|removefileat|renameat|renamex_np|renameatx_np|ftruncate|clonefile|clonefileat|fclonefileat|copyfile|fcopyfile|linkat|symlinkat"
 ANYWHERE="$ANYWHERE|fchmod|fchmodat|lchmod|chown|fchown|lchown|fchownat|chflags|fchflags|lchflags|utimes|futimes|lutimes|utimensat|futimens|setattrlist|setattrlistat|fsetattrlist|setxattr|fsetxattr|removexattr|fremovexattr|acl_set_fd|acl_set_file"
 ANYWHERE="$ANYWHERE|mkdirat|mkstemp|mkdtemp|mkfifo|mknod|fopen|freopen|fdopen|fwrite|pwrite|writev|exchangedata"
 ANYWHERE="$ANYWHERE|posix_spawn|posix_spawnp|popen|execv|execve|execvp|fork|vfork|NSTask|NSAppleScript|NSUserScriptTask|NSUserUnixTask|dlopen|dlsym|syscall|OutputStream"
 # 常见词：像函数调用、带模块名、或当作值传来传去时才拦。.system(size:)、.remove(x) 不算
-CALLS='remove|rename|truncate|link|symlink|chmod|mkdir|creat|system|write|Process|openx_np'
+CALLS='remove|rename|link|symlink|chmod|mkdir|creat|system|write|openx_np'
 # 其中不会和本项目变量名重名的，才检查“当作值传来传去”
-VALUES='remove|rename|truncate|chmod|mkdir|creat|openx_np'
+VALUES='remove|rename|chmod|mkdir|creat|openx_np'
 PATTERN="$B($ANYWHERE)$E"
-PATTERN="$PATTERN|(^|[^[:alnum:]_.])($CALLS)\(|(Darwin|Foundation)\.($CALLS)$E|[=(,:][[:space:]]*($VALUES)[[:space:]]*(\$|[,);])|${B}Process\.init"
+PATTERN="$PATTERN|(^|[^[:alnum:]_.])($CALLS)\(|(Darwin|Foundation)\.($CALLS)$E|[=(,:][[:space:]]*($VALUES)[[:space:]]*(\$|[,);])"
 PATTERN="$PATTERN|O_(WRONLY|RDWR|CREAT|TRUNC|APPEND)|forWriting|forUpdating"
 # 任何 .write( 都拦（写文件时参数常换行，只看一行分不清），只放行命令行工具的标准输出
 WRITE='\.write\('
@@ -31,7 +31,8 @@ violations() {
     status=0
     written="$(grep -rnE "$WRITE" "$1")" || status=$?
     [ $status -le 1 ] || return 2
-    written="$(printf '%s\n' "$written" | grep -vE "$STANDARD" | grep . || true)"
+    # 只抵消标准输出那一次调用，同一行里的其他写入照样拦
+    written="$(printf '%s\n' "$written" | sed -E "s/$STANDARD//g" | grep -E "$WRITE" || true)"
     found="$(printf '%s\n%s\n' "$found" "$written" | grep . | sort -u || true)"
     [ -n "$found" ] || return 1
     printf '%s\n' "$found"
@@ -49,7 +50,8 @@ expect() { # 期望的退出码 文本
     fi
 }
 for text in 'try fm.removeItem(at: u)' 'unlink(p)' 'Darwin.unlink(p)' 'let f = Darwin.unlink' 'let f = unlink' 'system("x")' \
-    'let p = Process()' 'Foundation.Process()' 'let p = Process.init()' 'rename(a, b)' 'let r = Darwin.rename' 'let move = rename' 'run(rename, a)' \
+    'let p = Process()' 'Foundation.Process()' 'let p = Process.init()' 'let p: Process = .init()' '_ = Process.run(u, arguments: a)' 'try handle.truncate(atOffset: 0)' \
+    'FileHandle.standardOutput.write(d); try d.write(to: u)' 'rename(a, b)' 'let r = Darwin.rename' 'let move = rename' 'run(rename, a)' \
     'open(p, O_RDWR)' 'fopen(path, "w")' 'Darwin.write(fd, p, n)' 'write(fd, p, n)' 'Darwin.chown(p, u, g)' \
     'FileHandle(forWritingTo: url)' 'try data.write(to: url)' $'try data.write(\n    to: url)' 'handle.write(data)' \
     'NSWorkspace.shared.recycle([u])' 'try fm.trashItem(at: u, resultingItemURL: nil)'; do

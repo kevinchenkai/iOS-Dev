@@ -90,11 +90,14 @@ public struct SystemProcessProvider: ProcessProvider {
             guard userID == getuid() else {
                 return (try? calls.path(pid).get()).map { .process(RunningProcess(id: pid, path: $0)) } ?? .exited
             }
+            let directory = try calls.workingDirectory(pid).get()
+            // 接口说成功但没给出目录，相对路径就还原不了
+            guard directory.hasPrefix("/") else { return .unreadable }
             return .process(RunningProcess(
                 id: pid,
                 path: try calls.path(pid).get(),
                 arguments: try calls.arguments(pid).get(),
-                workingDirectory: try calls.workingDirectory(pid).get(),
+                workingDirectory: directory,
                 startedAt: try calls.startedAt(pid).get()
             ))
         } catch {
@@ -173,7 +176,8 @@ struct ProcessCalls {
         }
     }
 
-    /// 布局：参数个数、可执行文件路径、补零、各参数（后面是环境变量，不读）。
+    /// 布局：参数个数、可执行文件路径、补零、各参数，后面是环境变量。
+    /// 第一个参数是空字符串时会和补零混在一起，结果可能多出一条环境变量；只会多拦，而且内容从不显示或记录。
     /// 读出来的个数对不上，或最后一个没有结尾，说明内容不全，返回 nil。
     static func arguments(in bytes: ArraySlice<UInt8>) -> [String]? {
         guard bytes.count > 4 else { return nil }
@@ -212,7 +216,7 @@ public enum ToolSignature: Sendable {
         case .npm:
             return isNpmBusy(process, words: words, now: now)
         case .pip:
-            return runs(["pip", "pip3", "-mpip"]) || words.contains { $0.hasPrefix("pip3.") }
+            return runs(["pip", "pip3"]) || (isInterpreter && process.arguments.contains(where: Self.mentionsPip))
         case .nodeGyp:
             return (process.arguments.first ?? "").hasPrefix("node-gyp") || runs(["node-gyp", "node-gyp.js"])
         case .playwright:
@@ -222,6 +226,15 @@ public enum ToolSignature: Sendable {
         case .gradle:
             return runs(["gradle", "gradlew"]) || (name == "java" && process.arguments.contains { $0.contains("org.gradle.") || $0.contains("gradle-") })
         }
+    }
+
+    /// `pip`、`/x/pip3.14`、`pip.__main__`、`-mpip`、`-Impip`
+    private static func mentionsPip(_ argument: String) -> Bool {
+        let names: Set<Substring> = ["pip", "pip3"]
+        if argument.split(whereSeparator: { !$0.isLetter && !$0.isNumber }).contains(where: names.contains) { return true }
+        // 合并的短选项：`m` 后面直接跟模块名
+        guard argument.hasPrefix("-"), !argument.hasPrefix("--"), let option = argument.firstIndex(of: "m") else { return false }
+        return names.contains(argument[argument.index(after: option)...].prefix { $0 != "." })
     }
 
     private func isNpmBusy(_ process: RunningProcess, words: [String], now: Date) -> Bool {

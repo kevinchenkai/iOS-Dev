@@ -148,12 +148,12 @@ public enum RuleCatalog {
         ),
         CleanRule(
             .leftovers, "cursor-code-cache", "Cursor 旧版编译缓存", root: "Library/Application Support/Cursor/CachedData",
-            minIdleHours: 24, keepLatest: 2, apps: ["Cursor.app"], note: "每次更新留下一份，旧版本的不会再用到",
+            minIdleHours: 24, keepLatest: 2, apps: ["Cursor.app"], note: "每次更新留下一份，按变动时间保留最近 2 份；误清了下次启动会自动重建",
             selector: .byRecency(matching: isCommitHash)
         ),
         CleanRule(
             .leftovers, "vscode-code-cache", "VS Code 旧版编译缓存", root: "Library/Application Support/Code/CachedData",
-            minIdleHours: 24, keepLatest: 2, apps: ["Visual Studio Code.app"], note: "每次更新留下一份，旧版本的不会再用到",
+            minIdleHours: 24, keepLatest: 2, apps: ["Visual Studio Code.app"], note: "每次更新留下一份，按变动时间保留最近 2 份；误清了下次启动会自动重建",
             selector: .byRecency(matching: isCommitHash)
         ),
     ]
@@ -197,17 +197,17 @@ public enum RuleCatalog {
         ),
         CleanRule(
             .yourCall, "baidu-update", "百度网盘更新包", root: "Library/Application Support/Caches/baidunetdisk-updater/pending",
-            minIdleHours: 24, apps: ["BaiduNetdisk_mac.app", "ShipIt"], note: updateNote,
+            minIdleHours: 24, apps: ["BaiduNetdisk_mac.app", "ShipIt"], note: unverifiedUpdateNote,
             selector: .children(kinds: [.file], listsOthers: true, matching: isUpdatePackage)
         ),
         CleanRule(
             .yourCall, "ynote-update", "有道云笔记更新包", root: "Library/Application Support/Caches/ynote-desktop-updater/pending",
-            minIdleHours: 24, apps: ["有道云笔记.app", "ShipIt"], note: updateNote,
+            minIdleHours: 24, apps: ["有道云笔记.app", "ShipIt"], note: unverifiedUpdateNote,
             selector: .children(kinds: [.file], listsOthers: true, matching: isUpdatePackage)
         ),
         CleanRule(
             .yourCall, "gemini-update", "Gemini 更新包", root: "Library/Caches/com.google.GeminiMacOS/Updates",
-            minIdleHours: 24, apps: ["Gemini.app", "ShipIt"], note: updateNote,
+            minIdleHours: 24, apps: ["Gemini.app", "ShipIt"], note: unverifiedUpdateNote,
             selector: .children(kinds: [.file], listsOthers: true, matching: isUpdatePackage)
         ),
         shipIt("claude", "Claude", "com.anthropic.claudefordesktop", app: "Claude.app"),
@@ -225,6 +225,8 @@ public enum RuleCatalog {
     ]
 
     private static let updateNote = "可能是等应用退出后安装的更新；清了最多是重新下载一次"
+    /// 还没见过真实样本的更新目录
+    private static let unverifiedUpdateNote = "按文件名认出的安装包，没有核对过内容；可能是等应用退出后安装的更新"
 
     /// 只处理 `update.*` 子目录，不动状态文件和日志
     private static func shipIt(_ id: String, _ name: String, _ bundleID: String, app: String) -> CleanRule {

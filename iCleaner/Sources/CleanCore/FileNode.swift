@@ -30,7 +30,6 @@ public struct FileNode: Hashable, Sendable {
     public let allocatedBytes: Int64
     public let linkCount: Int
     public let ownerID: UInt32
-    public let permissions: UInt16
     public let flags: UInt32
     public let modified: Timestamp
     public let changed: Timestamp
@@ -48,7 +47,6 @@ public struct FileNode: Hashable, Sendable {
         allocatedBytes = Int64(st.st_blocks) * 512
         linkCount = Int(st.st_nlink)
         ownerID = st.st_uid
-        permissions = UInt16(st.st_mode & 0o7777)
         flags = st.st_flags
         modified = Timestamp(st.st_mtimespec)
         changed = Timestamp(st.st_ctimespec)
@@ -62,8 +60,8 @@ public struct FileNode: Hashable, Sendable {
         flags & UInt32(UF_IMMUTABLE | UF_APPEND | UF_DATAVAULT | SF_IMMUTABLE | SF_APPEND | SF_RESTRICTED | SF_NOUNLINK) != 0
     }
 
-    /// 像一个能启动的程序：普通文件、不为空、有执行权限、内容在本机
-    var isRunnable: Bool { kind == .file && size > 0 && permissions & 0o111 != 0 && !isCloudPlaceholder }
+    /// 可能是程序：普通文件、不为空、内容在本机。能不能执行要另外问系统，只看权限位不知道对谁有效。
+    var isProgramFile: Bool { kind == .file && size > 0 && !isCloudPlaceholder }
 
     /// 修改时间可以随意改（解压时常恢复成旧时间），状态变更时间不行，取较晚的一个
     public var latestChange: Timestamp { max(modified, changed) }

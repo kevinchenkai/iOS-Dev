@@ -35,6 +35,11 @@ import Testing
         "", "a=b", "distributionUrl=", "distributionUrl=https\\://x/custom.zip", "distributionUrl=https\\://x/gradle-custom-bin.zip",
         "distributionUrl=https\\://x/gradle-8.11-rc-1-bin.zip", "distributionUrl=https\\://x/gradle-8.11.1.0-all.zip",
         "distributionUrl=https\\://x/gradle-8.11-src.zip", official + "\n" + official, "a=b\\\n" + official, official + "\\\n/x",
+        // 转义的键也是 distributionUrl，而且写在后面的生效
+        official + "\ndistribution\\u0055rl=https\\://x/gradle-8.11-bin.zip",
+        "distributionUrl=https\\://x/gradle-8.11-bin.zip?ref=/gradle-9.1.0-all.zip", "distributionUrl=https\\://x/gradle-8.11-bin.zip#/gradle-9.1.0-all.zip",
+        "distributionUrl=https\\://x/gradle-8.11\\u002e1-bin.zip", "distributionUrl=gradle-8.11-bin.zip", "distributionUrl=https\\://x/gradle--8.11--bin.zip",
+        official + "\u{C}distributionUrl=https\\://x/gradle-8.11-bin.zip",
     ])
     func rejectsUnclearWrapper(_ properties: String) {
         #expect(GradleProjects.version(in: properties) == nil)
@@ -43,21 +48,18 @@ import Testing
     @Test(arguments: ["", "2.1", "2.1.x", "v2.1.3", "2.1.3.4", "2.1.-3", "2.1.3-", "2.1.3-a b", "latest", "99999999999999999999.1.1"])
     func rejectsBadSemantic(_ name: String) { #expect(ToolVersion.semantic(name) == nil) }
 
-    @Test(arguments: ["2026.10.16", "2026.10.16-", "2026.10.16-xyz", "1.2.3-abc", ".2026.10.16-abc", "2026.10.16-abc-def"])
+    @Test(arguments: ["2026.10.16", "2026.10.16-", "2026.10.16-xyz", "1.2.3-abc", ".2026.10.16-abc", "2026.10.16-abc-def", "2026.99.99-dead", "2026.02.29-abc", "2026.1.5-abc", "2026.10.16--abc"])
     func rejectsBadDated(_ name: String) { #expect(ToolVersion.dated(name) == nil) }
 
     @Test(arguments: [
         ("/h/.local/share/x/1", ".local/share/x/1"),
-        ("../share/x/1", ".local/share/x/1"),
-        ("./../share/./x", ".local/share/x"),
         ("/H/.local/share/x", ".local/share/x"),
         ("/etc/passwd", nil),
         ("/h", nil),
         ("/h2/x", nil),
-        ("../../../etc", nil),
     ] as [(String, String?)])
-    func resolvesLauncherTargets(_ target: String, expected: String?) {
-        #expect(LauncherIndex.resolve(target, from: "/h/.local/bin", home: "/h")?.description == expected)
+    func placesAreRelativeToHome(_ place: String, expected: String?) {
+        #expect(LauncherIndex.relativePath(place, home: "/h")?.description == expected)
     }
 
     @Test(arguments: [

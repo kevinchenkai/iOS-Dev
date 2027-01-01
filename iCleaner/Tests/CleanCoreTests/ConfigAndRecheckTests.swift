@@ -10,6 +10,8 @@ import Testing
 
     @Test func acceptsNarrowing() {
         #expect(parse(#"{"version":1}"#) == nil)
+        // 内容里的冒号、引号和反斜杠不能数成字段
+        #expect(parse(#"{ "version" : 1, "keepPaths": ["~/a\":b", "~/c\\", "~/d: e"] }"#) == nil)
         #expect(parse(#"{"version":1,"disabledRules":["pip-http"],"keepLatest":{"claude-cli-versions":4},"minIdleHours":{"npm-cacache":5},"keepPaths":["~/Library/Caches/foo"]}"#) == nil)
     }
 
@@ -28,6 +30,13 @@ import Testing
         (#"{"version":1,"keepPaths":["/etc"]}"#, .badPath("/etc")),
         (#"{"version":1,"keepPaths":["~/../x"]}"#, .badPath("~/../x")),
         (#"{"version":1,"keepPaths":"~/x"}"#, .malformed("keepPaths 类型不对")),
+        // 系统解析时会悄悄丢掉重复的字段，丢的可能正是要保留的
+        (#"{"version":1,"keepPaths":[],"keepPaths":["~/.npm/_cacache"]}"#, .malformed("有重复的字段")),
+        (#"{"version":1,"keepPaths":["~/.npm/_cacache"],"keepPath\u0073" : []}"#, .malformed("有重复的字段")),
+        (#"{"version":1,"minIdleHours":{"npm-cacache":900,"npm-cacache":5}}"#, .malformed("有重复的字段")),
+        (#"{"version":true}"#, .malformed("version 必须是 1")),
+        (#"{"version":1,"minIdleHours":{"npm-cacache":true}}"#, .malformed("minIdleHours 类型不对")),
+        (#"{"version":1,"minIdleHours":{"npm-cacache":5.5}}"#, .malformed("minIdleHours 类型不对")),
     ])
     func rejectsLooseningAndUnknown(_ json: String, expected: RuleConfig.Invalid) {
         #expect(parse(json) == expected)
@@ -39,6 +48,11 @@ import Testing
         #expect(try await fake.scanner().scan("npm-cacache").names(.ready) == ["_cacache"])
 
         try fake.config(#"{"version":1,"oops":true}"#)
+        #expect(try await fake.scanner().scan("npm-cacache")["_cacache"]?.codes == [.configInvalid])
+
+        try fake.config(#"{"version":1,"keepPaths":["~/.npm/_cacache"]}"#)
+        #expect(try await fake.scanner().scan("npm-cacache")["_cacache"]?.codes == [.userKept])
+        try fake.config(#"{"version":1,"keepPaths":[],"keepPaths":["~/.npm/_cacache"]}"#)
         #expect(try await fake.scanner().scan("npm-cacache")["_cacache"]?.codes == [.configInvalid])
 
         // 配置文件是链接时也不采用
@@ -261,6 +275,11 @@ import Testing
         #expect(!snapshot { $0.arguments = { _ in .failure(error) } }.isComplete)
         #expect(!snapshot { $0.workingDirectory = { _ in .failure(error) } }.isComplete)
         #expect(!snapshot { $0.startedAt = { _ in .failure(error) } }.isComplete)
+    }
+
+    /// 接口说成功，但没给出能用的目录
+    @Test(arguments: ["", "relative"]) func uselessWorkingDirectoryMeansUnknown(_ directory: String) {
+        #expect(!snapshot { $0.workingDirectory = { _ in .success(directory) } }.isComplete)
     }
 
     @Test func exitedAndForeignProcessesAreFine() {

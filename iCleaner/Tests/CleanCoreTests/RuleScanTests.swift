@@ -129,7 +129,60 @@ import Testing
         try fake.link(".grok/bin/x", to: "nowhere")
         chmod(fake.path(".grok/bin"), 0)
         defer { chmod(fake.path(".grok/bin"), 0o700) }
+        #expect(try await fake.scanner().scan(Self.rule).reasons.map(\.code) == [.launchersUnreadable])
+    }
+
+    /// 只看终点看不出它依赖旧版本
+    @Test func launcherPassingThroughOldBundleIsCounted() async throws {
+        for version in ["2.1.1", "2.1.2", "2.1.3"] { try install(version) }
+        try launch("2.1.3")
+        let approved = try await fake.scanner().scan().readyItems
+        #expect(approved.map(\.name) == ["2.1.1"])
+        try fake.link("\(Self.root)/pinned", to: "bundles/2.1.1@abc.def/../2.1.3@abc.def/claude.app/Contents/MacOS/claude")
+        try fake.link(".local/bin/pinned", to: fake.path("\(Self.root)/pinned"))
+        #expect(try await fake.scanner().scan(Self.rule).names(.ready).isEmpty)
+        #expect(try await fake.scanner().recheck(approved).count == 1)
+    }
+
+    /// 要保留的新版本里面有链接指向旧版本
+    @Test func linkInsideKeptBundleIsCounted() async throws {
+        for version in ["2.1.1", "2.1.2", "2.1.3"] { try install(version) }
+        try launch("2.1.3")
+        let approved = try await fake.scanner().scan().readyItems
+        try fake.link("\(Self.root)/bundles/2.1.3@abc.def/claude.app/lib/pinned", to: "../../../2.1.1@abc.def/claude.app/Contents/MacOS/claude")
+        #expect(try await fake.scanner().scan(Self.rule)["2.1.1"]?.codes == [.sharedBundle])
+        #expect(try await fake.scanner().recheck(approved).values.map(\.code) == [.sharedBundle])
+    }
+
+    /// 旧版本自己内部的链接不算别人在用
+    @Test func linkInsideOwnBundleIsNotShared() async throws {
+        for version in ["2.1.1", "2.1.2", "2.1.3"] { try install(version) }
+        try launch("2.1.3")
+        try fake.link("\(Self.root)/bundles/2.1.1@abc.def/claude.app/current", to: "Contents/MacOS")
+        #expect(try await fake.scanner().scan(Self.rule).names(.ready) == ["2.1.1"])
+    }
+
+    /// 磁盘不区分大小写，目录实际叫 `Bundles` 时链接照样能用
+    @Test func bundlesDirectoryIsFoundDespiteCase() async throws {
+        try fake.directory("\(Self.root)/Bundles")
+        for version in ["2.1.1", "2.1.2", "2.1.3"] { try install(version) }
+        try launch("2.1.3")
+        #expect(try await fake.scanner().scan(Self.rule).names(.ready) == ["2.1.1"])
+        try fake.link("\(Self.root)/Bundles/pinned", to: "2.1.1@abc.def")
+        try fake.file("\(Self.root)/Bundles/2.1.5@new/x")
+        let result = try await fake.scanner().scan(Self.rule)
+        #expect(result["2.1.1"]?.codes == [.sharedBundle])
+        #expect(result["bundles/2.1.5@new"]?.codes == [.unlinkedBundle])
+    }
+
+    /// 有执行位，但对当前用户无效
+    @Test func programOnlyOthersMayRunIsIncomplete() async throws {
+        for version in ["2.1.1", "2.1.2", "2.1.3"] { try install(version) }
+        try launch("2.1.3")
+        let approved = try await fake.scanner().scan().readyItems
+        chmod(fake.path("\(Self.root)/bundles/2.1.3@abc.def/claude.app/Contents/MacOS/claude"), 0o645)
         #expect(try await fake.scanner().scan(Self.rule).reasons.map(\.code) == [.currentVersionUnknown])
+        #expect(try await fake.scanner().recheck(approved).values.map(\.code) == [.currentVersionUnknown])
     }
 
     /// 别名绕到别处再指回来，也算在用
@@ -264,6 +317,23 @@ import Testing
         #expect(try await fake.scanner().scan(Self.rule)["2026.09.01-abc"]?.codes == [.incompleteInstall])
     }
 
+    /// 版本目录里的别名也在用那个版本
+    @Test func aliasInsideVersionsIsCounted() async throws {
+        let approved = try await fake.scanner().scan().readyItems
+        #expect(approved.count == 2)
+        try fake.link("\(Self.root)/pinned", to: "2026.10.01-aaa/cursor-agent")
+        try fake.link("\(Self.root)/unfinished", to: ".2026.12.15-ddd")
+        let result = try await fake.scanner().scan(Self.rule)
+        #expect(result["2026.10.01-aaa"]?.codes == [.sharedBundle])
+        #expect(result[".2026.12.15-ddd"]?.codes == [.sharedBundle])
+        #expect(try await fake.scanner().recheck(approved).count == 2)
+    }
+
+    @Test func impossibleDateIsNotLeftover() async throws {
+        try fake.file("\(Self.root)/.2026.99.99-dead/notes")
+        #expect(try await fake.scanner().scan(Self.rule)[".2026.99.99-dead"]?.codes == [.unrecognizedName])
+    }
+
     @Test func recentInstallLockBlocksRule() async throws {
         try fake.file(".local/share/cursor-agent/.install.lock", bytes: 0)
         #expect(try await fake.scanner(hoursLater: 48).scan(Self.rule).names(.ready).count == 2)
@@ -374,7 +444,12 @@ import Testing
     @Test(arguments: [
         (ToolSignature.pip, "/usr/bin/python3", ["python3", "-I", "-u", "-m", "pip", "install", "x"], true),
         (.pip, "/usr/bin/python3.14", ["python3.14", "/x/bin/pip3.14", "install"], true),
+        (.pip, "/usr/bin/python3", ["python3", "-Impip", "install", "x"], true),
+        (.pip, "/usr/bin/python3", ["python3", "-m", "pip.__main__", "install", "x"], true),
+        (.pip, "/usr/bin/python3", ["python3", "-Impip.__main__", "install", "x"], true),
+        (.pip, "/usr/bin/python3", ["python3", "-mpip3"], true),
         (.pip, "/usr/bin/python3", ["python3", "pipeline.py"], false),
+        (.pip, "/usr/bin/python3", ["python3", "-m", "pipx_helper"], false),
         (.homebrew, "/bin/bash", ["/bin/bash", "-p", "/opt/homebrew/Library/Homebrew/brew.sh", "upgrade"], true),
         (.nodeGyp, "/opt/homebrew/bin/node", ["node", "--a", "--b", "/x/node-gyp.js", "rebuild"], true),
         (.gradle, "/jdk/bin/java", ["java", "-Xmx2g", "-cp", "/x/gradle-daemon-main-9.8.2.jar", "org.gradle.launcher.daemon.bootstrap.GradleDaemon"], true),
@@ -396,6 +471,66 @@ import Testing
         #expect(try await fake.scanner(processes: [node]).scan("npx-cache")["0123456789abcdef"]?.codes == [.inUse])
         let elsewhere = RunningProcess(id: 8, path: "/opt/homebrew/bin/node", arguments: ["node", "x.js"], workingDirectory: fake.home.path)
         #expect(try await fake.scanner(processes: [elsewhere]).scan("npx-cache")["0123456789abcdef"]?.state == .ready)
+    }
+
+    /// 路径紧跟在选项后面，或者文件名里本来就有等号
+    @Test(arguments: [
+        ("node-gyp-headers", "Library/Caches/node-gyp/22.1.0/include/node/node.h", "-ILibrary/Caches/node-gyp/22.1.0/include/node", ""),
+        ("node-gyp-headers", "Library/Caches/node-gyp/22.1.0/include/node/node.h", "-I../Caches/node-gyp/22.1.0/include/node", "/Library/Logs"),
+        ("agy-old", ".local/bin/agy.a=b.old", ".local/bin/agy.a=b.old", ""),
+        // 进程启动后换过目录，相对路径其实是从主目录算的
+        ("npx-cache", ".npm/_npx/0123456789abcdef/x.js", ".npm/_npx/0123456789abcdef/x.js", "/Work/app"),
+    ]) func pathsInsideOptionsCountAsRunning(_ rule: String, file: String, argument: String, directory: String) async throws {
+        try fake.program(file)
+        let approved = try await fake.scanner().scan().readyItems
+        #expect(approved.map(\.ruleID) == [rule])
+        let process = RunningProcess(id: 8, path: "/usr/bin/clang", arguments: ["clang", argument], workingDirectory: fake.home.path + directory)
+        let busy = fake.scanner(processes: [process])
+        #expect(try await busy.scan().readyItems.isEmpty)
+        #expect(try await busy.recheck(approved).values.map(\.code) == [.inUse])
+    }
+
+    /// 名字只是开头相同，不算在用
+    @Test func longerNameIsNotTheSamePath() async throws {
+        try fake.file("Library/Caches/node-gyp/22.1.0/x")
+        let other = RunningProcess(id: 8, path: "/usr/bin/clang", arguments: ["clang", "-ILibrary/Caches/node-gyp/22.1.0-beta/include"], workingDirectory: fake.home.path)
+        #expect(try await fake.scanner(processes: [other]).scan("node-gyp-headers")["22.1.0"]?.state == .ready)
+    }
+
+    /// 入口读不全时，漏掉的那个可能指向任何一条规则里的内容
+    @Test func unreadableLaunchersBlockEveryTier() async throws {
+        try fake.program(".npm/_cacache/tool")
+        try fake.file("Library/Caches/ms-playwright/chromium-1187/x")
+        try fake.file(".android/avd/x")
+        for (index, name) in ["a", "b", "c"].enumerated() {
+            try fake.file("Library/Application Support/Cursor/CachedData/\(String(repeating: name, count: 40))/\(index)")
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        try fake.link(".local/bin/other", to: "/bin/ls")
+        let approved = try await fake.scanner().scan().readyItems
+        #expect(Set(approved.map(\.ruleID)) == ["npm-cacache", "playwright-browsers", "cursor-code-cache"])
+
+        chmod(fake.path(".local/bin"), 0)
+        defer { chmod(fake.path(".local/bin"), 0o700) }
+        let report = try await fake.scanner().scan()
+        #expect(report.readyItems.isEmpty)
+        #expect(report.results.first { $0.id == "android-avd" }?["avd"]?.state == .reportOnly)
+        let problems = try await fake.scanner().recheck(approved)
+        #expect(problems.count == 3 && problems.values.allSatisfy { $0.code == .launchersUnreadable })
+    }
+
+    @Test func cacheUsedByLauncherIsKept() async throws {
+        try fake.program(".npm/_cacache/tool")
+        try fake.link(".local/bin/run", to: "../../.npm/_cacache/tool")
+        #expect(try await fake.scanner().scan("npm-cacache")["_cacache"]?.codes == [.usedByLauncher])
+    }
+
+    /// 两个名字只差一个看不见的字符，是两个目录
+    @Test func linkToLookalikeDirectoryIsBlocked() async throws {
+        try fake.file(".npm/_cacache/x")
+        try fake.file(".npm/_ca\u{200B}cache/outside")
+        try fake.link(".npm/_cacache/alias", to: "../_ca\u{200B}cache/outside")
+        #expect(try await fake.scanner().scan("npm-cacache")["_cacache"]?.codes == [.linkLeavesItem])
     }
 
     @Test func toolUsageBlocksItemWithoutLeakingArguments() async throws {

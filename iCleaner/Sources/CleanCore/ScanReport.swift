@@ -42,6 +42,12 @@ public struct RuleResult: Identifiable, Sendable {
     public let items: [ScanItem]
 
     public var id: String { rule.id }
+
+    /// 只因为相关程序正在运行才没列入的项，退出之后大约能释放多少
+    public var waitingBytes: Int64 {
+        guard !reasons.isEmpty, reasons.allSatisfy({ [.appRunning, .inUse].contains($0.code) }) else { return 0 }
+        return items.filter { $0.state == .blocked && $0.reasons == reasons }.reduce(0) { $0 + $1.reclaimableBytes }
+    }
 }
 
 public struct ScanReport: Sendable {

@@ -72,7 +72,7 @@ struct CommandLineTool {
                 case .kept: "保留　"
                 case .reportOnly: "只显示"
                 }
-                let size = item.manifests.isEmpty ? "" : (item.isSizeComplete ? "" : "至少") + "占用 \(format(item.allocatedBytes))" + (item.state == .reportOnly ? "" : "，预计释放 \(format(item.reclaimableBytes))")
+                let size = item.manifests.isEmpty ? "" : (item.isSizeComplete ? "" : "至少") + "占用 \(format(item.allocatedBytes))" + (item.state == .ready ? "，预计释放 \(format(item.reclaimableBytes))" : "")
                 let reasons = item.reasons.isEmpty ? "" : "（" + item.reasons.map(\.message).joined(separator: "；") + "）"
                 lines.append("  \(state) \(item.name)  \(size)\(reasons)")
             }

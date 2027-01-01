@@ -87,6 +87,8 @@ import Testing
         ("../..", false), ("../../c-other", false), ("/usr", false),
         // 名称后面的 .. 说不清会走到哪里
         ("Versions/../Versions/A", false), ("up/../../outside", false),
+        // 先退到外面再按名字走回来，也不能证明走回的是同一个目录
+        ("../../c/F.framework/Versions/A", false), ("../../c\u{200B}/x", false),
     ]) func linksMayOnlyStayInside(_ target: String, allowed: Bool) throws {
         try fake.file("c/F.framework/Versions/A/F")
         try fake.link("c/F.framework/Current", to: target)
@@ -95,8 +97,11 @@ import Testing
 
     @Test func absoluteLinkInsideIsAllowed() throws {
         try fake.file("c/a")
-        try fake.link("c/abs", to: fake.path("C/a"))
+        try fake.link("c/abs", to: fake.path("c/a"))
         #expect(try fake.inspect("c").issues.isEmpty)
+        // 放行要求写法完全一致
+        try fake.link("c/other", to: fake.path("c\u{200B}/a"))
+        #expect(try fake.inspect("c").issues == [BlockReason(.linkLeavesItem, "other")])
     }
 
     /// 读完元数据、打开之前被换掉

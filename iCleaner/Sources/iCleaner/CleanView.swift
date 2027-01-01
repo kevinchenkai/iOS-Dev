@@ -53,13 +53,23 @@ private struct ReportList: View {
     var body: some View {
         List {
             Section {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("默认可清理 \((report.reclaimableBytes(in: .rebuildable) + report.reclaimableBytes(in: .leftovers)).formattedSize)")
-                        .font(.title2.weight(.semibold))
-                        .monospacedDigit()
-                    Text("另有 \(report.reclaimableBytes(in: .yourCall).formattedSize) 由你决定。数字是偏保守的估算；进废纸篓的部分，清空废纸篓后才释放。")
+                VStack(alignment: .leading, spacing: 6) {
+                    // 能不能撤销、什么时候释放都不同，不能加成一个数
+                    Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 12, verticalSpacing: 4) {
+                        ForEach(CleanTier.allCases.filter { $0 != .viewOnly }, id: \.self) { tier in
+                            GridRow {
+                                Label(tier.outcome, systemImage: tier.symbol.name)
+                                    .foregroundStyle(tier.symbol.color)
+                                Text(report.reclaimableBytes(in: tier).formattedSize)
+                                    .monospacedDigit()
+                                    .gridColumnAlignment(.trailing)
+                            }
+                        }
+                    }
+                    .font(.title3.weight(.semibold))
+                    Text("数字是偏保守的估算；进废纸篓的部分，清空废纸篓后才释放。")
                         .foregroundStyle(.secondary)
-                    Text("现在只能查看，清理功能在下一阶段加入。")
+                    Text("扫描时间：\(report.startedAt.formatted(date: .abbreviated, time: .shortened))。现在只能查看，清理功能在下一阶段加入。")
                         .foregroundStyle(.secondary)
                     if report.configProblem != nil {
                         Label("配置文件无效，已停用所有清理", systemImage: "exclamationmark.triangle.fill")
@@ -74,7 +84,7 @@ private struct ReportList: View {
                     Section {
                         ForEach(results) { RuleRow(result: $0) }
                     } header: {
-                        TierHeader(tier: tier)
+                        TierHeader(tier: tier, reclaimableBytes: report.reclaimableBytes(in: tier))
                     }
                 }
             }
@@ -89,8 +99,30 @@ private struct ReportList: View {
     }
 }
 
+private extension CleanTier {
+    /// 直接删除和进废纸篓用不同的图标和颜色，一眼能分清
+    var symbol: (name: String, color: Color) {
+        switch self {
+        case .rebuildable: ("xmark.bin.fill", .red)
+        case .leftovers: ("trash.fill", .green)
+        case .yourCall: ("questionmark.circle", .blue)
+        case .viewOnly: ("eye", .secondary)
+        }
+    }
+
+    var outcome: String {
+        switch self {
+        case .rebuildable: "直接删除"
+        case .leftovers: "移入废纸篓"
+        case .yourCall: "由你决定"
+        case .viewOnly: "只显示"
+        }
+    }
+}
+
 private struct TierHeader: View {
     let tier: CleanTier
+    let reclaimableBytes: Int64
 
     private var explanation: String {
         switch tier {
@@ -107,6 +139,11 @@ private struct TierHeader: View {
             Text(explanation)
                 .fontWeight(.regular)
                 .foregroundStyle(.secondary)
+            Spacer()
+            if tier != .viewOnly {
+                Text("小计 \(reclaimableBytes.formattedSize)")
+                    .monospacedDigit()
+            }
         }
     }
 }
@@ -134,8 +171,13 @@ private struct RuleRow: View {
                 return (isComplete ? "占用 " : "至少占用 ") + result.items.reduce(0) { $0 + $1.allocatedBytes }.formattedSize
             }
             // 整条规则被拦下时直接说原因，不用展开才看得到
-            if !result.reasons.isEmpty { return result.reasons.map(\.message).joined(separator: "；") }
-            return ready.isEmpty ? "没有可清理的" : "预计释放 " + ready.reduce(0) { $0 + $1.reclaimableBytes }.formattedSize
+            if !result.reasons.isEmpty {
+                let waiting = result.waitingBytes
+                return result.reasons.map(\.message).joined(separator: "；") + (waiting > 0 ? "，退出后约可释放 \(waiting.formattedSize)" : "")
+            }
+            let skipped = result.items.count { $0.state == .blocked }
+            return (ready.isEmpty ? "没有可清理的" : "预计释放 " + ready.reduce(0) { $0 + $1.reclaimableBytes }.formattedSize)
+                + (skipped > 0 ? "，跳过 \(skipped) 项" : "")
         }
     }
 
@@ -166,8 +208,7 @@ private struct ItemRow: View {
 
     private var symbol: (name: String, color: Color, label: String) {
         switch item.state {
-        case .ready where tier == .yourCall: ("questionmark.circle", .blue, "由你决定")
-        case .ready: ("checkmark.circle.fill", .green, "可清理")
+        case .ready: (tier.symbol.name, tier.symbol.color, tier.outcome)
         case .kept: ("lock.fill", .secondary, "保留")
         case .blocked: ("minus.circle.fill", .orange, "跳过")
         case .reportOnly: ("eye", .secondary, "只显示")
@@ -177,9 +218,15 @@ private struct ItemRow: View {
     private var size: String {
         guard !item.manifests.isEmpty else { return "" }
         let allocated = (item.isSizeComplete ? "占用 " : "至少占用 ") + item.allocatedBytes.formattedSize
-        // 两个数字口径不同，显示出来有差别时都写
-        guard tier != .viewOnly, item.reclaimableBytes.formattedSize != item.allocatedBytes.formattedSize else { return allocated }
+        // 两个数字口径不同，显示出来有差别时都写。跳过的不会释放，只写占用。
+        guard item.state == .ready, item.reclaimableBytes.formattedSize != item.allocatedBytes.formattedSize else { return allocated }
         return allocated + "，预计释放 " + item.reclaimableBytes.formattedSize
+    }
+
+    /// 两天内的加上“几小时前”
+    private static func describe(_ date: Date) -> String {
+        let text = date.formatted(date: .abbreviated, time: .shortened)
+        return date.timeIntervalSinceNow > -48 * 3600 ? text + "（\(date.formatted(.relative(presentation: .numeric)))）" : text
     }
 
     var body: some View {
@@ -199,9 +246,9 @@ private struct ItemRow: View {
                         .truncationMode(.middle)
                         .help(path.displayPath)
                 }
-                // 更新包、缓存多久没动过，是决定要不要清的重要依据
-                if tier == .yourCall, let date = item.latestChange {
-                    Text("最近变动：\(date.formatted(date: .abbreviated, time: .omitted))")
+                // 多久没动过，是决定要不要清的重要依据，也能看出为什么算“最近刚变动过”
+                if tier != .viewOnly, let date = item.latestChange {
+                    Text("最近变动：\(Self.describe(date))")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }

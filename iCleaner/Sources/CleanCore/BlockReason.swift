@@ -9,7 +9,8 @@ public struct BlockReason: Hashable, Sendable {
         // 使用状态
         case inUse, appRunning, usageUnknown, changedRecently, updateInProgress
         // 版本判断
-        case latestVersion, currentVersion, newerThanCurrent, sameDateAsCurrent, usedByProject, currentVersionUnknown
+        case latestVersion, currentVersion, newerThanCurrent, sameDateAsCurrent, usedByProject, usedByLauncher, currentVersionUnknown
+        case launchersUnreadable, linksUnreadable
         case unrecognizedName, unlinkedBundle, sharedBundle, incompleteInstall
         // 配置与复核
         case configInvalid, changedSinceScan
@@ -49,10 +50,13 @@ public struct BlockReason: Hashable, Sendable {
         case .newerThanCurrent: "比当前版本新"
         case .sameDateAsCurrent: "和当前版本同一天，分不出先后"
         case .usedByProject: "有项目在用"
+        case .usedByLauncher: "有启动入口指向它"
+        case .launchersUnreadable: "启动入口读不全，说不清有没有在用"
+        case .linksUnreadable: "有链接读不出来，说不清有没有在用"
         case .currentVersionUnknown: "无法确认当前版本，判断不了哪些是旧版本"
         case .unrecognizedName: "名称不符合预期格式"
         case .unlinkedBundle: "没有对应的版本链接，可能正在安装"
-        case .sharedBundle: "与其他版本共用"
+        case .sharedBundle: "还有其他版本或链接在用"
         case .incompleteInstall: "安装不完整"
         case .configInvalid: "配置文件无效，已停用所有清理"
         case .changedSinceScan: "扫描之后发生了变化，请重新扫描"
