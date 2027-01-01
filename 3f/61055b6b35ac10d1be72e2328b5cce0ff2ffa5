@@ -1,0 +1,64 @@
+iCleaner/Tests/CleanCoreTests/RuleScanTests.swift
+  s_5e3184ae8f2fa5::t_af0665eced9c8a 71,178-219,221,653-671,674-682
+  s_5e3184ae8f2fa5::t_92d859a08dad97 220,672-673
+  s_5e3184ae8f2fa5::t_3a277af534b5f4 222
+iCleaner/Sources/CleanCore/TreeInspector.swift
+  s_5e3184ae8f2fa5::t_19a0ceac367b71 207
+iCleaner/docs/reviews/M2-review5-codex-20270101.md
+  s_dadb89a30f1039::t_3e54af15438999 1-103
+iCleaner/Tests/CleanCoreTests/VersionTests.swift
+  s_5e3184ae8f2fa5::t_af0665eced9c8a 7,50
+iCleaner/docs/reviews/M2-response5-claude-20270101.md
+  s_5e3184ae8f2fa5::t_ab5c05973d2d73 1-34
+iCleaner/scripts/check-readonly.sh
+  s_5e3184ae8f2fa5::t_af0665eced9c8a 26-30,41-46,67,72,79
+iCleaner/Sources/CleanCore/CandidateSelection.swift
+  s_5e3184ae8f2fa5::t_af0665eced9c8a 284-286,291
+  s_5e3184ae8f2fa5::t_19a0ceac367b71 37-38,129,131,133,157,159-161,185,202,207,212,220,229,246-247,249-250,254-255,257,261,267,269,272-277,279-283,288-290,295,304-305,326,332,335,341,364-366,372
+iCleaner/Tests/CleanCoreTests/TreeInspectorTests.swift
+  s_5e3184ae8f2fa5::t_af0665eced9c8a 161-186
+iCleaner/Tests/CleanCoreTests/PathPolicyTests.swift
+  s_5e3184ae8f2fa5::t_af0665eced9c8a 81-102
+  s_5e3184ae8f2fa5::t_19a0ceac367b71 80
+iCleaner/AGENTS.md
+  s_5e3184ae8f2fa5::t_ab5c05973d2d73 28
+iCleaner/Sources/CleanCore/LinkTrace.swift
+  s_5e3184ae8f2fa5::t_19a0ceac367b71 13,38-40,75-76
+  s_5e3184ae8f2fa5::t_f22a7bab49e68b 77
+iCleaner/docs/cleaning-rules.md
+  s_5e3184ae8f2fa5::t_ab5c05973d2d73 26,55-56
+iCleaner/docs/junk-cleaner-execution-plan-claude-20270101.md
+  s_5e3184ae8f2fa5::t_ab5c05973d2d73 70-75
+iCleaner/docs/reviews/M2-request6-20270101.md
+  s_5e3184ae8f2fa5::t_ab5c05973d2d73 1-49
+iCleaner/Sources/CleanCore/PathPolicy.swift
+  s_5e3184ae8f2fa5::t_19a0ceac367b71 83,90-107,110-114
+iCleaner/Sources/CleanCore/Versions.swift
+  s_5e3184ae8f2fa5::t_19a0ceac367b71 18-22,41-45,48,71-72,85-88,95,110-116,156
+iCleaner/Sources/CleanCore/DirectoryHandle.swift
+  s_5e3184ae8f2fa5::t_19a0ceac367b71 10-11,52,58-65,69,101,103,108,111-112,170,188
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.4.2",
+  "base_commit_sha": "3f61055b6b35ac10d1be72e2328b5cce0ff2ffa5",
+  "prompts": {},
+  "sessions": {
+    "s_5e3184ae8f2fa5": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "bb58a765-e7e1-47e9-bdd8-ac01b3b72a40",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Kevin <1811635+kevinchenkai@users.noreply.github.com>"
+    },
+    "s_dadb89a30f1039": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2d151-d1e4-7380-bc27-82f860e12478",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "Kevin <1811635+kevinchenkai@users.noreply.github.com>"
+    }
+  }
+}
