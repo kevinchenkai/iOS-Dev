@@ -392,6 +392,15 @@ import Testing
         #expect(try await fake.scanner().scan(Self.rule)[name]?.codes == [.unrecognizedName])
     }
 
+    /// 点后面多一个组合符，不是没下载完的残留
+    @Test(arguments: [".x2026.12.15-ddd", ".\u{301}2026.12.15-ddd", ".\u{200D}2026.12.15-ddd", "\u{600}.2026.12.15-ddd"])
+    func oddNameIsNotLeftover(_ name: String) async throws {
+        try fake.file("\(Self.root)/\(name)/notes.txt")
+        let result = try await fake.scanner().scan(Self.rule)
+        #expect(result[name]?.codes == [.unrecognizedName])
+        #expect(result.names(.ready) == ["2026.10.01-aaa", ".2026.12.15-ddd"])
+    }
+
     /// 只是路过某个版本目录，不能证明它是当前版本
     @Test func launcherOnlyPassingThroughIsNotCurrent() async throws {
         let approved = try await fake.scanner().scan().readyItems

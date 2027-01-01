@@ -18,11 +18,12 @@ struct NamePattern: Sendable {
     }
 
     func matches(_ name: String) -> Bool {
-        let name = normalizedName(name)
+        // 这是拦截判断，按字节比较：后面紧跟组合符的名称也算对得上
+        let name = normalizedName(name).utf8, text = text.utf8
         return switch form {
-        case .exact: name == text
-        case .prefix: name.hasPrefix(text)
-        case .suffix: name.hasSuffix(text)
+        case .exact: name.elementsEqual(text)
+        case .prefix: name.starts(with: text)
+        case .suffix: name.suffix(text.count).elementsEqual(text)
         case .contains: name.contains(text)
         }
     }

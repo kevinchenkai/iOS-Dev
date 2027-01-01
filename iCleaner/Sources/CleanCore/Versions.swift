@@ -79,7 +79,8 @@ struct LauncherIndex {
 
     init(directories: [String], home: HomeDirectory) {
         for directory in directories {
-            let label = directory.hasPrefix(home.path + "/") ? "~" + directory.dropFirst(home.path.count) : directory
+            let parts = pathComponents(directory), homeParts = pathComponents(home.path)
+            let label = parts.starts(with: homeParts) ? "~/" + parts.dropFirst(homeParts.count).joined(separator: "/") : directory
             do {
                 let handle = try DirectoryHandle.open(absolutePath: directory)
                 for (name, listed) in try handle.entries() {
@@ -204,7 +205,7 @@ struct GradleProjects {
         if let separator = url.first, "=:".contains(separator) { url = url.dropFirst().drop(while: blank) }
 
         let plain = url.replacing("\\:", with: ":")
-        guard plain.hasPrefix("https://"), !plain.contains(where: { "\\?#% \t".contains($0) }), let file = pathComponents(plain).last else { return nil }
+        guard plain.utf8.starts(with: "https://".utf8), !plain.contains(where: { "\\?#% \t".contains($0) }), let file = pathComponents(plain).last else { return nil }
         return distribution(file).flatMap { ["bin.zip", "all.zip"].contains($0.kind) ? ToolVersion.gradle($0.version) : nil }
     }
 

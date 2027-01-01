@@ -212,7 +212,7 @@ public enum ToolSignature: Sendable {
 
         switch self {
         case .homebrew:
-            return runs(["brew", "brew.sh", "brew.rb"]) || process.path.contains("/Homebrew/vendor/portable-ruby/")
+            return runs(["brew", "brew.sh", "brew.rb"]) || pathComponents(process.path).contains("portable-ruby")
         case .npm:
             return isNpmBusy(process, words: words, now: now)
         case .pip:

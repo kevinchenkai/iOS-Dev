@@ -35,6 +35,9 @@ import Testing
         (".codex/sessions", "Codex"),
         ("Library/Caches/com.google.antigravity.ShipIt", "antigravity"),
         (".gemini/tmp", "antigravity"),
+        // 固定部分后面紧跟组合符，也算保留名单里的
+        ("Library/Caches/com.google.Chrome\u{301}x", "Chrome"), ("Library/Caches/com.microsoft.edgemac\u{301}", "Edge"),
+        ("Library/Caches/5A4RE8SF68.com.tencent.xinWeChat\u{301}", "微信"), (".antigravity\u{308}", "antigravity"),
     ])
     func keepsListedApps(_ path: String, app: String) throws {
         #expect(PathPolicy().denial(for: try RelativePath(path)) == BlockReason(.keptApp, app))
@@ -112,6 +115,15 @@ import Testing
         #expect(throws: PathError.self) { try RelativePath(["a\0\u{301}b"]) }
         #expect(isHidden(".\u{301}a"))
         #expect(RunningProcess(id: 1, path: "/Applications/Cursor.app/\u{301}x/y").belongs(toApp: "Cursor.app"))
+    }
+
+    /// 去掉固定的开头时只去掉那几个字节，不会带走后面的组合符
+    @Test(arguments: [
+        ("update.abc", "update.", "", "abc"), ("agy.1.old", "agy.", ".old", "1"), ("agy..old", "agy.", ".old", ""), (".a", ".", "", "a"),
+        ("agy.old", "agy.", ".old", nil), ("Update.abc", "update.", "", nil), ("", ".", "", nil),
+        (".\u{301}a", ".", "", nil), ("update.a\u{301}", "update.", "", nil), ("agy.1\u{200D}.old", "agy.", ".old", nil),
+    ] as [(String, String, String, String?)]) func fixedPartsAreRemovedByByte(_ name: String, prefix: String, suffix: String, expected: String?) {
+        #expect(middle(of: name, prefix: prefix, suffix: suffix) == expected)
     }
 
     @Test func nameWithSlashInsideIsRejected() throws {

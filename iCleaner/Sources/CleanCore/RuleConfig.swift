@@ -46,7 +46,7 @@ public struct RuleConfig: Sendable, Equatable {
         }
 
         for path in try Self.value(object, "keepPaths", default: [String]()) {
-            guard path.hasPrefix("~/"), let relative = try? RelativePath(String(path.dropFirst(2))) else { throw .badPath(path) }
+            guard path.utf8.starts(with: "~/".utf8), let relative = try? RelativePath(String(path.unicodeScalars.dropFirst(2))) else { throw .badPath(path) }
             keepPaths.append(relative)
         }
     }

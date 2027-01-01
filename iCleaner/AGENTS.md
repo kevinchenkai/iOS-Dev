@@ -25,6 +25,7 @@
 - 父目录通过校验不等于整棵子树可以处理。执行前按扫描清单逐项比对，有差异就整组跳过。
 - 比较名称时，拦截用宽松写法（`normalizedName`），放行用严格写法，不能混用。
 - 拆路径只用 `RelativePath.swift` 里的 `pathComponents`、`isAbsolutePath`，不要用 `split(separator: "/")`、`hasPrefix("/")`：Swift 按显示的字符拆分，斜杠后面有组合符时会漏掉一级。`test.sh` 会检查。
+- 按格式放行的名称，去掉固定的开头和结尾只用 `middle(of:prefix:suffix:)`，不要自己判断后再 `dropFirst`：同一个名称不能先按字节认、再按字符截。新加这类规则时，在 `StrictNameTests` 里加一个样本。
 - 判断是不是同一个文件用 `FileID`，不用名称。
 - 访问任何位置之前先检查能不能读，连元数据也一样；不能读就停，并按“说不清”跳过。底层读取只写在 `DirectoryHandle.swift` 和 `LinkTrace.swift`，它们负责这一步，`test.sh` 会检查。
 - 判断谁在用某个版本时，链接经过的每一处都算，不能只看终点；判断哪个是当前版本时只看终点。

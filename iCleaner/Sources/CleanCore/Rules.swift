@@ -220,7 +220,7 @@ public enum RuleCatalog {
         CleanRule(
             .yourCall, "agy-old", "agy 旧程序", root: ".local/bin",
             minIdleHours: 24, note: "可能是升级失败时的回退版本，确认 agy 能正常启动再清；有启动入口指向的会保留",
-            selector: .launcherFiles { $0.hasPrefix("agy.") && $0.hasSuffix(".old") && $0.count > "agy..old".count }
+            selector: .launcherFiles { middle(of: $0, prefix: "agy.", suffix: ".old")?.isEmpty == false }
         ),
     ]
 
@@ -233,7 +233,7 @@ public enum RuleCatalog {
         CleanRule(
             .yourCall, "shipit-" + id, name + " 更新包", root: "Library/Caches/\(bundleID).ShipIt",
             minIdleHours: 24, apps: [app, "ShipIt"], note: updateNote,
-            selector: .children(kinds: [.directory], listsOthers: false) { $0.hasPrefix("update.") && $0.count > "update.".count }
+            selector: .children(kinds: [.directory], listsOthers: false) { middle(of: $0, prefix: "update.")?.isEmpty == false }
         )
     }
 
@@ -271,10 +271,9 @@ public enum RuleCatalog {
 
     /// `<64 位哈希>--<文件名>`；没下载完的带 `.incomplete` 后缀
     @Sendable private static func isHomebrewDownload(_ name: String) -> Bool {
-        guard let separator = name.range(of: "--") else { return false }
-        let hash = name[..<separator.lowerBound]
+        let hash = String(name.prefix(64))
         return hash.count == 64 && isHexadecimal(hash)
-            && separator.upperBound < name.endIndex && !normalizedName(name).hasSuffix(".incomplete")
+            && middle(of: name, prefix: hash + "--")?.isEmpty == false && !normalizedName(name).hasSuffix(".incomplete")
     }
 
     /// `chromium-1187`、`chromium_headless_shell-1187`

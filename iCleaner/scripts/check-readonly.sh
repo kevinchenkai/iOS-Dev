@@ -28,33 +28,56 @@ SYSCALLS='l?stat|fstat|fstatat|open|openat|readlink|readlinkat|access|faccessat|
 READ="(^|[^[:alnum:]_.])($SYSCALLS)\\(|Darwin\\.($SYSCALLS)$E"
 READ="$READ|$B(FileManager|InputStream|FileWrapper|DispatchIO|contentsOfFile|contentsOfDirectory|forReadingFrom|forReadingAtPath|checkResourceIsReachable|resourceValues|contentsOf)$E"
 # 两种例外：给数组追加内容；只查磁盘容量
-HARMLESS='\.(append|insert)\(contentsOf:|resourceValues\(forKeys: \[\.volumeTotalCapacityKey, \.volumeAvailableCapacityKey\]\)'
-# 直接按字符拆路径会漏掉组合符前面的斜杠，只能用 RelativePath.swift 里的函数
-SPLIT='split\(separator: "/"|(hasPrefix|hasSuffix|contains|firstIndex\(of:|range\(of:)[( ]*"/"'
-READERS='DirectoryHandle.swift LinkTrace.swift'
+HARMLESS='\.(append|insert)\(contentsOf:|resourceValues\(forKeys:\[\.volumeTotalCapacityKey,\.volumeAvailableCapacityKey\]\)'
+READERS='/(DirectoryHandle|LinkTrace)\.swift:[0-9]+ \|'
+# 直接按字符拆路径会漏掉组合符前面的斜杠，只能用 RelativePath.swift 里的函数。按 .utf8 比较的不算
+CUT='split|hasPrefix|hasSuffix|contains|starts|firstIndex|lastIndex|range|ranges|firstRange|components|trimmingPrefix|trimPrefix|replacing|replacingOccurrences'
+SPLIT="$B($CUT)\\(([^()\"]|\\([^()]*\\))*\"[^\"]*/|[=!]=\"/\"|\"/\"[[:space:]]*[=!]=|charactersIn:\"[^\"]*/"
+SPLITTER='/RelativePath\.swift:[0-9]+ \|'
+
+# 把源码整理成每条语句一行，输出“文件:行号 | 内容”：换行的参数接回来，符号两边的空白去掉，检查就不受排版影响。
+# 有注释时再出一份去掉注释的，免得注释隔开参数；带注释的那份也留着，免得把字符串里的 // 当成注释而漏看。
+statements() {
+    find "$1" -name '*.swift' -type f -print0 | xargs -0 perl -e '
+        sub show { my ($file, $line, $text) = @_; $text =~ s/\s*([()\[\],:.=])\s*/$1/g; print "$file:$line | $text\n" if $text ne "" }
+        for my $file (@ARGV) {
+            open(my $in, "<", $file) or exit 2;
+            my $source = do { local $/; <$in> };
+            my $bare = $source;
+            $bare =~ s{(/\*.*?\*/)}{ "\n" x ($1 =~ tr/\n//) }gse;
+            $bare =~ s{(^|\s)//[^\n]*}{$1}gm;
+            for my $text ($bare eq $source ? ($source) : ($source, $bare)) {
+                my ($number, $start, $joined) = (0, 0, "");
+                for my $line (split /\n/, $text) {
+                    $number++;
+                    $line =~ s/^\s+|\s+$//g;
+                    next if $line eq "";
+                    if ($joined =~ /[(\[,:.=]$/ or $joined ne "" && $line =~ /^[)\],:.=]/) { $joined .= " $line"; next }
+                    show($file, $start, $joined);
+                    ($start, $joined) = ($number, $line);
+                }
+                show($file, $start, $joined);
+            }
+        }'
+}
+
+# 没有匹配不算出错
+pick() { grep -E "$@" || [ $? -eq 1 ]; }
 
 # 打印有问题的行。0 = 有问题，1 = 没有，其他 = 出错
 violations() {
-    local found status=0 written
-    found="$(grep -rnE "$PATTERN" "$1")" || status=$?
-    [ $status -le 1 ] || return 2
-    status=0
-    written="$(grep -rnE "$WRITE" "$1")" || status=$?
-    [ $status -le 1 ] || return 2
-    # 只抵消标准输出那一次调用，同一行里的其他写入照样拦
-    written="$(printf '%s\n' "$written" | sed -E "s/$STANDARD//g" | grep -E "$WRITE" || true)"
-    local excluded=() name read
-    for name in $READERS; do excluded+=("--exclude=$name"); done
-    status=0
-    read="$(grep -rnE "${excluded[@]}" "$READ" "$1")" || status=$?
-    [ $status -le 1 ] || return 2
-    read="$(printf '%s\n' "$read" | sed -E "s/$HARMLESS//g" | sed -E 's/^([^:]*:[0-9]*:)/\1 /' | grep -E "$READ" || true)"
-    status=0
-    read="$read"$'\n'"$(grep -rnE --exclude=RelativePath.swift "$SPLIT" "$1")" || status=$?
-    [ $status -le 1 ] || return 2
-    found="$(printf '%s\n%s\n%s\n' "$found" "$written" "$read" | grep . | sort -u || true)"
+    local text found
+    text="$(statements "$1")" || return 2
+    [ -n "$text" ] || return 2
+    found="$(
+        # 先去掉允许的那一次调用再找，同一行里的其他调用照样拦。任何一步出错都算检查失败
+        pick "$PATTERN" <<< "$text" &&
+        sed -E "s/$STANDARD//g" <<< "$text" | pick "$WRITE" &&
+        pick -v "$READERS" <<< "$text" | sed -E "s/$HARMLESS//g" | pick "$READ" &&
+        pick -v "$SPLITTER" <<< "$text" | sed -E 's/"[^"]*"\.utf8//g' | pick "$SPLIT"
+    )" || return 2
     [ -n "$found" ] || return 1
-    printf '%s\n' "$found"
+    sort -u <<< "$found"
 }
 
 sample="$(mktemp -d)"
@@ -76,12 +99,17 @@ for text in 'try fm.removeItem(at: u)' 'unlink(p)' 'Darwin.unlink(p)' 'let f = D
     'lstat(p, &st)' 'Darwin.open(p, O_RDONLY)' 'realpath(p, nil)' 'try Data(contentsOf: u)' $'try Data(\n    contentsOf: u)' \
     'Darwin.fstatat(fd, n, &st, 0)' 'Darwin.openat(fd, n, 0)' 'Darwin.readlinkat(fd, n, b, c)' 'let f = Darwin.lstat' \
     'try url.resourceValues(forKeys: [.fileSizeKey])' 'a.append(contentsOf: b); try Data(contentsOf: u)' \
-    'path.split(separator: "/")' 'path.hasPrefix("/")' 'name.contains("/")' 'FileManager.default.fileExists(atPath: p)' \
+    'path.split(separator: "/")' 'path.hasPrefix("/")' 'name.contains("/")' 'path.split(separator:"/")' $'path.hasPrefix(\n    "/"\n)' \
+    $'path.split(\n    separator: "/", omittingEmptySubsequences: false\n)' $'path.split( // 说明\n    separator /* 说明 */ : "/")' \
+    'path.split { $0 == "/" }' 'path.components(separatedBy: "/")' 'path.hasPrefix(home.path + "/")' 'path.hasPrefix("bundles/")' \
+    'x.utf8.starts(with: "~/".utf8) || x.hasPrefix("~/")' $'Darwin\n    .lstat(p, &st)' 'lstat (p, &st)' 'let u = "https://x"; unlink(p)' \
+    'FileManager.default.fileExists(atPath: p)' \
     'NSWorkspace.shared.recycle([u])' 'try fm.trashItem(at: u, resultingItemURL: nil)'; do
     expect 0 "$text"
 done
 for text in '.font(.system(size: 4))' 'case unlinkedBundle' 'RunningProcess(id: 1)' 'set.remove(x)' 'case isSymlink(String)' 'case directory, symlink, other' 'files[1] = link' \
-    'list.append(contentsOf: x)' 'try url.resourceValues(forKeys: [.volumeTotalCapacityKey, .volumeAvailableCapacityKey])' 'pathComponents(path)' 'DirectoryHandle.open(absolutePath: p)' 'openWindow(id: x)' 'struct ProcessSnapshot' 'FileHandle.standardError.write(data)' 'var link = links.files[1]' 'link.seen += 1'; do
+    'list.append(contentsOf: x)' 'try url.resourceValues(forKeys: [.volumeTotalCapacityKey, .volumeAvailableCapacityKey])' 'pathComponents(path)' $'list.append(\n    contentsOf: x)' 'path.utf8.starts(with: "~/".utf8)' 'name.utf8.contains(UInt8(ascii: "/"))' 'parts.joined(separator: "/")' \
+    'DirectoryHandle.open(absolutePath: p)' 'openWindow(id: x)' 'struct ProcessSnapshot' 'FileHandle.standardError.write(data)' 'var link = links.files[1]' 'link.seen += 1'; do
     expect 1 "$text"
 done
 

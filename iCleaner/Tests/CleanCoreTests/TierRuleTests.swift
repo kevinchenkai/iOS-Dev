@@ -289,3 +289,61 @@ import Testing
         #expect(item.codes == [.unreadable])
     }
 }
+
+/// 按格式放行的名称，任何位置多出一个组合符或看不见的字符，就不再是认得的名称
+@Suite struct StrictNameTests {
+    struct Sample: Sendable, CustomTestStringConvertible {
+        let rule: String, root: String, name: String
+        /// 名称后面还有的路径；为空时它本身就是文件
+        var inside = ""
+        /// 除了它还要有的东西，以及指向其中一个的启动入口
+        var others: [String] = [], launched: String?
+        var testDescription: String { rule + " " + name }
+    }
+
+    static let samples = [
+        Sample(rule: "homebrew-downloads", root: "Library/Caches/Homebrew/downloads", name: String(repeating: "a", count: 64) + "--x-1.0.tar.gz"),
+        Sample(rule: "npm-cacache", root: ".npm", name: "_cacache", inside: "/x"),
+        Sample(rule: "pip-http", root: "Library/Caches/pip", name: "http-v2", inside: "/x"),
+        Sample(rule: "node-gyp-headers", root: "Library/Caches/node-gyp", name: "22.1.0-beta.1", inside: "/x"),
+        Sample(rule: "claude-cli-versions", root: ".local/share/claude/versions", name: "2.1.1", others: ["2.1.2", "2.1.3"], launched: "2.1.3"),
+        Sample(rule: "cursor-agent-versions", root: ".local/share/cursor-agent/versions", name: "2026.10.01-aaa", inside: "/cursor-agent",
+               others: ["2026.10.16-bbb/cursor-agent"], launched: "2026.10.16-bbb/cursor-agent"),
+        Sample(rule: "cursor-agent-versions", root: ".local/share/cursor-agent/versions", name: ".2026.12.15-ddd", inside: "/notes.txt",
+               others: ["2026.10.16-bbb/cursor-agent"], launched: "2026.10.16-bbb/cursor-agent"),
+        Sample(rule: "grok-versions", root: ".grok/downloads", name: "grok-1.0.97-macos-aarch64",
+               others: ["grok-1.0.100-macos-aarch64"], launched: "grok-1.0.100-macos-aarch64"),
+        Sample(rule: "gradle-unused", root: ".gradle/caches", name: "8.11.1", inside: "/x", others: ["9.8.2/x"]),
+        Sample(rule: "cursor-code-cache", root: "Library/Application Support/Cursor/CachedData", name: String(repeating: "a", count: 40), inside: "/x",
+               others: [String(repeating: "b", count: 40) + "/x", String(repeating: "c", count: 40) + "/x"]),
+        Sample(rule: "claude-desktop-cache", root: "Library/Application Support/Claude", name: "Code Cache", inside: "/x"),
+        Sample(rule: "playwright-browsers", root: "Library/Caches/ms-playwright", name: "chromium-1187", inside: "/x"),
+        Sample(rule: "npx-cache", root: ".npm/_npx", name: "0123456789abcdef", inside: "/x"),
+        Sample(rule: "shipit-vscode", root: "Library/Caches/com.microsoft.VSCode.ShipIt", name: "update.abc", inside: "/x"),
+        Sample(rule: "agy-old", root: ".local/bin", name: "agy.123.old"),
+    ]
+
+    @Test(arguments: samples) func extraCharacterIsNotAccepted(_ sample: Sample) async throws {
+        let fake = try FakeHome()
+        try fake.program("\(sample.root)/\(sample.name)\(sample.inside)")
+        // 编译缓存按时间排先后，要和样本隔开
+        try await Task.sleep(for: .milliseconds(20))
+        for other in sample.others { try fake.program("\(sample.root)/\(other)") }
+        if let launched = sample.launched { try fake.link(".local/bin/tool", to: fake.path("\(sample.root)/\(launched)")) }
+        try fake.text("Work/a/gradle/wrapper/gradle-wrapper.properties", "distributionUrl=https\\://services.gradle.org/distributions/gradle-9.8.2-all.zip\n")
+        let before = try await fake.scanner().scan(sample.rule)
+        try #require(before.names(.ready) == [sample.name])
+
+        let scalars = Array(sample.name.unicodeScalars)
+        // 组合符、零宽连接符、变体选择符、零宽空格，以及会和后一个字符合并的前置符号
+        for extra in ["\u{301}", "\u{200D}", "\u{FE0F}", "\u{200B}", "\u{600}"] as [Unicode.Scalar] {
+            for index in 0...scalars.count {
+                let name = String(String.UnicodeScalarView(scalars[..<index] + [extra] + scalars[index...]))
+                try fake.program("\(sample.root)/\(name)\(sample.inside)")
+            }
+        }
+        let after = try await fake.scanner().scan(sample.rule)
+        #expect(after.names(.ready) == [sample.name])
+        #expect(after[sample.name]?.paths == before[sample.name]?.paths)
+    }
+}

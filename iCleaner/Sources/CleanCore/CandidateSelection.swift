@@ -322,14 +322,14 @@ struct CandidateSelector {
         let users = try linkUsers()
 
         for name in try entries(root) {
-            let isStaged = isHidden(name)
-            guard let version = ToolVersion.dated(isStaged ? String(name.dropFirst()) : name), try root.metadata(name).kind == .directory else {
+            let staged = middle(of: name, prefix: ".")
+            guard let version = ToolVersion.dated(staged ?? name), try root.metadata(name).kind == .directory else {
                 selection.candidates.append(.blocked(name, .unrecognizedName))
                 continue
             }
             let targets = [Candidate.Target(components: [name], kind: .directory)]
             let program = program(at: [name, "cursor-agent"])
-            if isStaged, program.id.map(launchers.launches) != true {
+            if staged != nil, program.id.map(launchers.launches) != true {
                 // 明确没有启动文件，才是没下载完的残留；有但不正常的不能当作没有
                 switch program {
                 case .missing where users.hasOthers(using: [name]): selection.candidates.append(.blocked(name, .sharedBundle))
@@ -360,9 +360,7 @@ struct CandidateSelector {
         var selection = Selection()
         var versions: [InstalledVersion] = []
         for name in try entries(root) {
-            let prefix = "grok-", suffix = "-macos-aarch64"
-            guard name.hasPrefix(prefix), name.hasSuffix(suffix), name.count > prefix.count + suffix.count,
-                  let version = ToolVersion.semantic(String(name.dropFirst(prefix.count).dropLast(suffix.count))),
+            guard let version = middle(of: name, prefix: "grok-", suffix: "-macos-aarch64").flatMap(ToolVersion.semantic),
                   try root.metadata(name).kind == .file else {
                 selection.candidates.append(.blocked(name, .unrecognizedName))
                 continue

@@ -47,11 +47,20 @@ func isAbsolutePath(_ path: some StringProtocol) -> Bool { path.utf8.first == UI
 
 func isHidden(_ name: String) -> Bool { name.utf8.first == UInt8(ascii: ".") }
 
+/// 按格式放行时，去掉名称固定的开头和结尾，返回中间部分；对不上就是 nil。只认 ASCII 名称。
+/// 不要自己判断开头再 `dropFirst`：那是按显示出来的字符去掉，会把紧跟着的组合符一起吞掉，剩下的部分反而像是对的。
+func middle(of name: String, prefix: String, suffix: String = "") -> String? {
+    let bytes = name.utf8
+    guard bytes.allSatisfy({ $0 < 128 }), bytes.count >= prefix.utf8.count + suffix.utf8.count,
+          bytes.starts(with: prefix.utf8), bytes.suffix(suffix.utf8.count).elementsEqual(suffix.utf8) else { return nil }
+    return String(Substring(bytes.dropFirst(prefix.utf8.count).dropLast(suffix.utf8.count)))
+}
+
 /// 文件名比较用的统一写法。本机磁盘不区分大小写，同一个名字也可能有两种 Unicode 写法；
-/// 零宽字符等看不见的字符一并去掉，避免伪装成别的名字。
+/// 零宽字符等看不见的字符一并去掉，避免伪装成别的名字。附加符号一律拆开，这样可以按字节找开头和结尾。
 public func normalizedName(_ name: String) -> String {
     let visible = String(String.UnicodeScalarView(name.unicodeScalars.filter { !$0.properties.isDefaultIgnorableCodePoint }))
     return visible
         .folding(options: .caseInsensitive, locale: nil)
-        .precomposedStringWithCanonicalMapping
+        .decomposedStringWithCanonicalMapping
 }
