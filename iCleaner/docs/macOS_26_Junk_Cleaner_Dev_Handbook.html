@@ -1,0 +1,1497 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="light">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>macOS 26 本地垃圾文件扫描与清理工具 · AI 协同开发手册</title>
+  <style>
+    :root {
+      --bg: #ffffff;
+      --bg-secondary: #f5f5f7;
+      --bg-card: #ffffff;
+      --bg-code: #1d1d1f;
+      --bg-code-header: #2c2c2e;
+      --text: #1d1d1f;
+      --text-secondary: #515154;
+      --text-muted: #86868b;
+      --border: #e5e5ea;
+      --accent: #0071e3;
+      --accent-soft: rgba(0, 113, 227, 0.08);
+      --green: #1e8e3e;
+      --green-soft: rgba(30, 142, 62, 0.09);
+      --amber: #b25e09;
+      --amber-soft: rgba(245, 158, 11, 0.12);
+      --red: #c5221f;
+      --red-soft: rgba(197, 34, 31, 0.09);
+      --purple: #6e40c9;
+      --purple-soft: rgba(110, 64, 201, 0.09);
+      --teal: #0f766e;
+      --teal-soft: rgba(15, 118, 110, 0.09);
+      --shadow-sm: 0 1px 3px rgba(0, 0, 0, 0.04), 0 1px 2px rgba(0, 0, 0, 0.03);
+      --shadow-md: 0 6px 20px rgba(0, 0, 0, 0.06);
+      --glass-bg: rgba(255, 255, 255, 0.8);
+      --sidebar-w: 286px;
+      --radius: 14px;
+    }
+
+    [data-theme="dark"] {
+      --bg: #0f0f11;
+      --bg-secondary: #18181b;
+      --bg-card: #1c1c1f;
+      --bg-code: #121214;
+      --bg-code-header: #202024;
+      --text: #f5f5f7;
+      --text-secondary: #c7c7cc;
+      --text-muted: #8e8e93;
+      --border: #2c2c2e;
+      --accent: #2997ff;
+      --accent-soft: rgba(41, 151, 255, 0.14);
+      --green: #34c759;
+      --green-soft: rgba(52, 199, 89, 0.14);
+      --amber: #ffd60a;
+      --amber-soft: rgba(255, 214, 10, 0.14);
+      --red: #ff453a;
+      --red-soft: rgba(255, 69, 58, 0.14);
+      --purple: #bf5af2;
+      --purple-soft: rgba(191, 90, 242, 0.14);
+      --teal: #2dd4bf;
+      --teal-soft: rgba(45, 212, 191, 0.14);
+      --shadow-sm: 0 1px 3px rgba(0, 0, 0, 0.3);
+      --shadow-md: 0 8px 24px rgba(0, 0, 0, 0.4);
+      --glass-bg: rgba(22, 22, 25, 0.8);
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html { scroll-behavior: smooth; font-size: 15px; }
+
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Helvetica Neue", "Microsoft YaHei", sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.72;
+      -webkit-font-smoothing: antialiased;
+      transition: background 0.2s ease, color 0.2s ease;
+    }
+
+    /* Top Glass Header */
+    .topbar {
+      position: fixed;
+      top: 0; left: 0; right: 0;
+      height: 58px;
+      background: var(--glass-bg);
+      backdrop-filter: saturate(180%) blur(18px);
+      -webkit-backdrop-filter: saturate(180%) blur(18px);
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 0 24px;
+      z-index: 100;
+    }
+
+    .topbar-left {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      font-weight: 600;
+      font-size: 1rem;
+      letter-spacing: -0.01em;
+    }
+
+    .logo-pill {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 28px;
+      height: 28px;
+      border-radius: 8px;
+      background: linear-gradient(135deg, #0f766e, #0071e3);
+      color: #fff;
+      font-size: 0.9rem;
+      font-weight: 700;
+    }
+
+    .topbar-right { display: flex; align-items: center; gap: 10px; }
+
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 6px 12px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      background: var(--bg-card);
+      color: var(--text);
+      font-size: 0.82rem;
+      font-weight: 500;
+      cursor: pointer;
+      transition: all 0.15s ease;
+      text-decoration: none;
+    }
+    .btn:hover { border-color: var(--accent); color: var(--accent); }
+    .menu-toggle { display: none; }
+
+    /* Layout */
+    .layout { display: flex; padding-top: 58px; min-height: 100vh; }
+
+    /* Sidebar */
+    .sidebar {
+      position: fixed;
+      top: 58px; left: 0; bottom: 0;
+      width: var(--sidebar-w);
+      background: var(--bg-secondary);
+      border-right: 1px solid var(--border);
+      padding: 20px 16px 36px;
+      overflow-y: auto;
+      z-index: 90;
+    }
+
+    .sidebar-section-title {
+      font-size: 0.72rem;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      color: var(--text-muted);
+      margin: 16px 10px 8px;
+    }
+    .sidebar-section-title:first-child { margin-top: 4px; }
+
+    .nav-link {
+      display: block;
+      padding: 7px 10px;
+      border-radius: 8px;
+      color: var(--text-secondary);
+      text-decoration: none;
+      font-size: 0.87rem;
+      font-weight: 500;
+      transition: background 0.15s, color 0.15s;
+      margin-bottom: 2px;
+    }
+    .nav-link:hover, .nav-link.active {
+      background: var(--accent-soft);
+      color: var(--accent);
+    }
+    .nav-link.active { font-weight: 600; }
+    .nav-sub { padding-left: 22px; font-size: 0.81rem; font-weight: 400; }
+
+    /* Main Content */
+    .main {
+      margin-left: var(--sidebar-w);
+      flex: 1;
+      max-width: 980px;
+      padding: 36px 48px 88px;
+    }
+
+    /* Hero */
+    .hero {
+      padding: 32px 36px;
+      border-radius: 20px;
+      background: linear-gradient(135deg, var(--bg-secondary) 0%, var(--teal-soft) 55%, var(--accent-soft) 100%);
+      border: 1px solid var(--border);
+      margin-bottom: 40px;
+    }
+
+    .hero-badges { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 16px; }
+
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      padding: 3px 10px;
+      border-radius: 999px;
+      font-size: 0.76rem;
+      font-weight: 600;
+      background: var(--accent-soft);
+      color: var(--accent);
+    }
+    .badge.green { background: var(--green-soft); color: var(--green); }
+    .badge.purple { background: var(--purple-soft); color: var(--purple); }
+    .badge.amber { background: var(--amber-soft); color: var(--amber); }
+    .badge.red { background: var(--red-soft); color: var(--red); }
+    .badge.teal { background: var(--teal-soft); color: var(--teal); }
+
+    .hero h1 {
+      font-size: 1.98rem;
+      line-height: 1.25;
+      letter-spacing: -0.025em;
+      margin-bottom: 12px;
+      font-weight: 700;
+    }
+    .hero p { color: var(--text-secondary); font-size: 0.99rem; max-width: 760px; }
+
+    .meta-grid {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 12px;
+      margin-top: 22px;
+    }
+    .meta-item {
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 10px 14px;
+    }
+    .meta-label { font-size: 0.72rem; color: var(--text-muted); margin-bottom: 2px; }
+    .meta-value { font-size: 0.87rem; font-weight: 600; color: var(--text); }
+
+    /* Typography */
+    section { margin-bottom: 52px; scroll-margin-top: 76px; }
+
+    h2 {
+      font-size: 1.48rem;
+      font-weight: 700;
+      letter-spacing: -0.02em;
+      margin-bottom: 16px;
+      padding-bottom: 10px;
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+
+    .sec-num {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 28px;
+      height: 28px;
+      border-radius: 8px;
+      background: var(--accent-soft);
+      color: var(--accent);
+      font-size: 0.85rem;
+      font-weight: 700;
+      flex-shrink: 0;
+    }
+
+    h3 {
+      font-size: 1.12rem;
+      font-weight: 650;
+      margin: 24px 0 10px;
+      color: var(--text);
+      scroll-margin-top: 76px;
+    }
+
+    p { margin-bottom: 12px; color: var(--text-secondary); }
+    ul, ol { margin: 8px 0 16px 22px; color: var(--text-secondary); }
+    li { margin-bottom: 6px; }
+    strong { color: var(--text); font-weight: 600; }
+    a { color: var(--accent); text-decoration: none; }
+    a:hover { text-decoration: underline; }
+
+    code {
+      font-family: "SF Mono", Menlo, Monaco, Consolas, monospace;
+      font-size: 0.85em;
+      background: var(--bg-secondary);
+      border: 1px solid var(--border);
+      padding: 1px 5px;
+      border-radius: 5px;
+      color: var(--text);
+    }
+
+    /* Callouts */
+    .callout {
+      padding: 16px 18px;
+      border-radius: 12px;
+      margin: 18px 0;
+      border-left: 4px solid var(--accent);
+      background: var(--accent-soft);
+    }
+    .callout.tip { border-left-color: var(--green); background: var(--green-soft); }
+    .callout.warn { border-left-color: var(--amber); background: var(--amber-soft); }
+    .callout.danger { border-left-color: var(--red); background: var(--red-soft); }
+    .callout-title { font-weight: 700; font-size: 0.9rem; margin-bottom: 6px; color: var(--text); }
+    .callout p:last-child, .callout ul:last-child { margin-bottom: 0; }
+
+    /* Grids & Cards */
+    .grid-2 { display: grid; grid-template-columns: repeat(2, 1fr); gap: 16px; margin: 16px 0 22px; }
+    .grid-3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 14px; margin: 16px 0 22px; }
+    .grid-4 { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; margin: 16px 0 22px; }
+
+    .card {
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 18px 20px;
+      box-shadow: var(--shadow-sm);
+      transition: border-color 0.15s ease;
+    }
+    .card:hover { border-color: var(--accent); }
+
+    .card-title {
+      font-size: 0.98rem;
+      font-weight: 700;
+      margin-bottom: 6px;
+      color: var(--text);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .card-desc { font-size: 0.87rem; color: var(--text-secondary); margin-bottom: 8px; }
+    .card-tags { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+    .tag {
+      font-size: 0.73rem;
+      padding: 2px 8px;
+      border-radius: 6px;
+      background: var(--bg-secondary);
+      border: 1px solid var(--border);
+      color: var(--text-secondary);
+      font-family: "SF Mono", Menlo, monospace;
+    }
+
+    /* Risk Level Borders */
+    .risk-l0 { border-top: 3px solid var(--green); }
+    .risk-l1 { border-top: 3px solid var(--amber); }
+    .risk-l2 { border-top: 3px solid var(--purple); }
+    .risk-l3 { border-top: 3px solid var(--red); }
+
+    /* Tables */
+    .table-wrap {
+      overflow-x: auto;
+      margin: 16px 0 24px;
+      border: 1px solid var(--border);
+      border-radius: 12px;
+    }
+    table { width: 100%; border-collapse: collapse; font-size: 0.87rem; background: var(--bg-card); }
+    th {
+      text-align: left;
+      padding: 11px 14px;
+      background: var(--bg-secondary);
+      color: var(--text);
+      font-weight: 650;
+      border-bottom: 1px solid var(--border);
+      white-space: nowrap;
+    }
+    td {
+      padding: 11px 14px;
+      border-bottom: 1px solid var(--border);
+      color: var(--text-secondary);
+      vertical-align: top;
+    }
+    tr:last-child td { border-bottom: none; }
+
+    /* Code Blocks */
+    .code-block {
+      margin: 16px 0 22px;
+      border-radius: 12px;
+      overflow: hidden;
+      border: 1px solid var(--border);
+      background: var(--bg-code);
+      box-shadow: var(--shadow-sm);
+    }
+    .code-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 8px 14px;
+      background: var(--bg-code-header);
+      color: #d1d1d6;
+      font-size: 0.78rem;
+      font-family: "SF Mono", Menlo, monospace;
+      border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+    }
+    .copy-btn {
+      background: rgba(255, 255, 255, 0.1);
+      color: #f5f5f7;
+      border: 1px solid rgba(255, 255, 255, 0.15);
+      border-radius: 6px;
+      padding: 3px 10px;
+      font-size: 0.74rem;
+      cursor: pointer;
+      transition: background 0.15s;
+    }
+    .copy-btn:hover { background: rgba(255, 255, 255, 0.22); }
+    .copy-btn.copied { background: #1e8e3e; border-color: #1e8e3e; }
+
+    pre {
+      padding: 16px;
+      overflow-x: auto;
+      font-family: "SF Mono", Menlo, Monaco, Consolas, monospace;
+      font-size: 0.82rem;
+      line-height: 1.6;
+      color: #f5f5f7;
+      tab-size: 2;
+    }
+    pre code { background: transparent; border: none; padding: 0; color: inherit; font-size: inherit; }
+
+    /* Repo Cards */
+    .repo-card {
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 18px 22px;
+      margin-bottom: 14px;
+      box-shadow: var(--shadow-sm);
+    }
+    .repo-header {
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+      margin-bottom: 8px;
+    }
+    .repo-name { font-size: 1.04rem; font-weight: 700; font-family: "SF Mono", Menlo, monospace; }
+    .repo-meta { display: flex; gap: 6px; flex-wrap: wrap; }
+    .repo-points { margin: 8px 0 0 18px; font-size: 0.87rem; }
+
+    /* Flow Steps */
+    .flow-steps { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; margin: 18px 0 24px; }
+    .flow-step {
+      background: var(--bg-secondary);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 14px;
+    }
+    .flow-step-num { font-size: 0.72rem; font-weight: 700; color: var(--accent); text-transform: uppercase; margin-bottom: 4px; }
+    .flow-step-title { font-size: 0.92rem; font-weight: 700; margin-bottom: 4px; color: var(--text); }
+    .flow-step-desc { font-size: 0.8rem; color: var(--text-secondary); }
+
+    /* Checklist */
+    .checklist { list-style: none; margin-left: 0; }
+    .checklist li {
+      display: flex;
+      align-items: flex-start;
+      gap: 10px;
+      padding: 10px 14px;
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      margin-bottom: 8px;
+      cursor: pointer;
+    }
+    .checklist input[type="checkbox"] {
+      margin-top: 4px;
+      width: 16px;
+      height: 16px;
+      accent-color: var(--accent);
+      cursor: pointer;
+      flex-shrink: 0;
+    }
+    .checklist li.done { opacity: 0.62; text-decoration: line-through; }
+
+    footer {
+      margin-top: 56px;
+      padding-top: 20px;
+      border-top: 1px solid var(--border);
+      color: var(--text-muted);
+      font-size: 0.82rem;
+      display: flex;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 10px;
+    }
+
+    @media (max-width: 960px) {
+      .menu-toggle { display: inline-flex; }
+      .sidebar {
+        transform: translateX(-100%);
+        transition: transform 0.22s ease;
+        box-shadow: var(--shadow-md);
+      }
+      .sidebar.open { transform: translateX(0); }
+      .main { margin-left: 0; padding: 24px 20px 64px; }
+      .meta-grid, .flow-steps, .grid-4 { grid-template-columns: repeat(2, 1fr); }
+      .grid-2, .grid-3 { grid-template-columns: 1fr; }
+    }
+
+    @media print {
+      .topbar, .sidebar, .copy-btn { display: none !important; }
+      .main { margin-left: 0; padding: 0; max-width: 100%; }
+      .code-block, .repo-card, .card { break-inside: avoid; }
+    }
+  </style>
+</head>
+<body>
+
+  <!-- Top Bar -->
+  <header class="topbar">
+    <div class="topbar-left">
+      <button class="btn menu-toggle" onclick="toggleSidebar()" aria-label="目录">☰ 目录</button>
+      <span class="logo-pill">🧹</span>
+      <span>macOS 26 垃圾扫描与清理工具 · 开发手册</span>
+    </div>
+    <div class="topbar-right">
+      <button class="btn" onclick="toggleTheme()" id="themeBtn">🌙 暗色模式</button>
+      <button class="btn" onclick="window.print()">🖨️ 打印 / 存 PDF</button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <!-- Sidebar TOC -->
+    <nav class="sidebar" id="sidebar">
+      <div class="sidebar-section-title">一、系统底层与安全分级</div>
+      <a class="nav-link" href="#sec-map">1. 垃圾全景地图与安全分级</a>
+      <a class="nav-link nav-sub" href="#sub-risk">四级红绿灯清理体系</a>
+      <a class="nav-link nav-sub" href="#sub-dev-junk">开发者重灾区专项清单</a>
+      <a class="nav-link nav-sub" href="#sub-apfs">APFS 与 iCloud 四大深坑</a>
+
+      <div class="sidebar-section-title">二、权限与系统安全</div>
+      <a class="nav-link" href="#sec-permissions">2. FDA 权限、SIP 与提权方案</a>
+      <a class="nav-link nav-sub" href="#sub-fda">Full Disk Access 检测与引导</a>
+      <a class="nav-link nav-sub" href="#sub-priv">用户级 vs 管理员级策略</a>
+
+      <div class="sidebar-section-title">三、高性能引擎与防护</div>
+      <a class="nav-link" href="#sec-engine">3. 百万文件极速扫描与安全罩</a>
+      <a class="nav-link nav-sub" href="#sub-scanner">Swift 6 并行扫描器代码</a>
+      <a class="nav-link nav-sub" href="#sub-guard">SafetyGuard 硬编码防护罩</a>
+      <a class="nav-link nav-sub" href="#sub-rules-json">声明式清理规则 Schema</a>
+
+      <div class="sidebar-section-title">四、AI 协同与工程模板</div>
+      <a class="nav-link" href="#sec-ai">4. Antigravity / Claude / Codex 协同</a>
+      <a class="nav-link nav-sub" href="#sub-agents-md">清理工具专用 AGENTS.md</a>
+      <a class="nav-link nav-sub" href="#sub-xcodegen">project.yml 与构建脚本</a>
+      <a class="nav-link" href="#sec-ui">5. macOS 26 交互与空间可视化</a>
+
+      <div class="sidebar-section-title">五、开源标杆与落地</div>
+      <a class="nav-link" href="#sec-github">6. GitHub 最佳实践项目精选</a>
+      <a class="nav-link" href="#sec-prompts">7. 高质量 Prompt 模板库</a>
+      <a class="nav-link" href="#sec-checklist">8. 上线前 12 项高危验收清单</a>
+    </nav>
+
+    <!-- Main Content -->
+    <main class="main">
+
+      <!-- Hero -->
+      <div class="hero">
+        <div class="hero-badges">
+          <span class="badge">macOS 26 Tahoe</span>
+          <span class="badge green">Apple Silicon (ARM64)</span>
+          <span class="badge teal">APFS 底层优化</span>
+          <span class="badge red">零误删安全架构</span>
+          <span class="badge purple">Antigravity · Claude · Codex</span>
+        </div>
+        <h1>macOS 本地垃圾文件扫描与清理工具开发手册</h1>
+        <p>
+          打造个人自用的极客级 CleanMyMac / Pearcleaner / DevCleaner 替代品。系统梳理 <strong>macOS 26 文件系统垃圾分布、APFS 快照与 iCloud 占位符陷阱、Full Disk Access 权限闭环、百万级小文件并行扫描引擎</strong>，以及配合 <strong>Antigravity / Claude Code / Codex</strong> 安全落地的完整工程模板与红队审计指南。
+        </p>
+        <div class="meta-grid">
+          <div class="meta-item">
+            <div class="meta-label">核心挑战</div>
+            <div class="meta-value">速度 · 准确统计 · 零误删</div>
+          </div>
+          <div class="meta-item">
+            <div class="meta-label">目标架构</div>
+            <div class="meta-value">纯 ARM64 + 关闭沙盒</div>
+          </div>
+          <div class="meta-item">
+            <div class="meta-label">权限模式</div>
+            <div class="meta-value">FDA 完全磁盘访问</div>
+          </div>
+          <div class="meta-item">
+            <div class="meta-label">安全底线</div>
+            <div class="meta-value">Dry-Run + 废纸篓 + 禁区锁</div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Section 1 -->
+      <section id="sec-map">
+        <h2><span class="sec-num">1</span>macOS 26 垃圾文件全景地图与安全分级</h2>
+        <p>
+          开发清理工具最忌讳“把所有 <code>Caches</code> 一把梭全删”。在写第一行代码前，必须把 macOS 的磁盘空间占用按<strong>可恢复性</strong>和<strong>破坏半径</strong>严格分为 4 个安全等级，并将分级固化进规则引擎。
+        </p>
+
+        <h3 id="sub-risk">1.1 四级红绿灯清理体系</h3>
+        <div class="grid-2">
+          <div class="card risk-l0">
+            <div class="card-title">L0 绿灯 · 绝对安全（可默认勾选）<span class="badge green">自动重建</span></div>
+            <p class="card-desc">删除后系统或 App 下次启动会自动重建，不会丢失任何用户配置或登录态。</p>
+            <ul style="font-size:0.85rem; margin-left:16px;">
+              <li><code>~/Library/Caches/*</code>（建议跳过正在运行的 App 独占锁文件）</li>
+              <li><code>~/Library/Logs/*</code> 与 <code>~/Library/Logs/DiagnosticReports</code></li>
+              <li><code>~/Library/Saved Application State/*</code></li>
+              <li>浏览器缓存（Chrome/Arc/Edge/Safari 的 <code>Cache</code> / <code>Code Cache</code>）</li>
+              <li>已卸载 App 的孤儿残留（Bundle ID 不再存在于 <code>/Applications</code>）</li>
+            </ul>
+          </div>
+
+          <div class="card risk-l1">
+            <div class="card-title">L1 黄灯 · 需人工确认（默认不勾选）<span class="badge amber">含历史/媒体</span></div>
+            <p class="card-desc">空间占比大，但可能包含仍有价值的历史下载、聊天图片或本地备份。</p>
+            <ul style="font-size:0.85rem; margin-left:16px;">
+              <li><code>~/Downloads</code> 中超过 30 天的 <code>.dmg</code> / <code>.pkg</code> / <code>.zip</code></li>
+              <li>IM 本地缓存（微信/飞书/Telegram 的图片、视频与临时文件）</li>
+              <li><code>~/Library/Application Support/MobileSync/Backup</code>（iPhone 本地备份）</li>
+              <li><code>~/Library/Mail Downloads</code>（邮件附件副本）</li>
+              <li><code>~/Library/Containers/*</code> 中体积异常膨胀的数据目录</li>
+            </ul>
+          </div>
+
+          <div class="card risk-l2">
+            <div class="card-title">L2 紫灯 · 开发者与 AI 专项<span class="badge purple">轻松释放 50GB+</span></div>
+            <p class="card-desc">程序员与 AI 工程师电脑上真正的“空间黑洞”，按工具链独立分组展示。</p>
+            <ul style="font-size:0.85rem; margin-left:16px;">
+              <li>Xcode <code>DerivedData</code>、<code>Archives</code>、<code>iOS DeviceSupport</code>、不可用 Simulator</li>
+              <li>Homebrew、SwiftPM、CocoaPods、npm/pnpm/yarn、pip/uv、Cargo、Gradle 缓存</li>
+              <li>长期未修改项目里的 <code>node_modules</code> / <code>target</code> / <code>.build</code> / <code>.venv</code></li>
+              <li>Docker / OrbStack 悬空镜像；本地模型缓存（<code>~/.cache/huggingface</code> 仅透视提示）</li>
+            </ul>
+          </div>
+
+          <div class="card risk-l3">
+            <div class="card-title">L3 红灯 · 绝对禁区（硬编码禁止）<span class="badge red">代码层拦截</span></div>
+            <p class="card-desc">任何规则或用户误操作触及以下路径，<code>SafetyGuard</code> 必须直接拒绝并抛出异常。</p>
+            <ul style="font-size:0.85rem; margin-left:16px;">
+              <li><code>/System</code>、<code>/usr</code>、<code>/bin</code>、<code>/sbin</code>（SIP / SSV 保护）</li>
+              <li><code>~/Library/Keychains</code>（钥匙串密码）、<code>~/Library/Cookies</code></li>
+              <li><code>~/Library/Mobile Documents</code>（iCloud Drive，删本地会同步删云端！）</li>
+              <li><code>~/Library/Photos</code>、<code>~/Library/Messages</code>、<code>~/Library/Mail</code></li>
+              <li>任意项目的 <code>.git</code> 目录、<code>~/.ssh</code>、<code>~/.gnupg</code></li>
+            </ul>
+          </div>
+        </div>
+
+        <h3 id="sub-dev-junk">1.2 开发者与 AI 工程师重灾区速查表</h3>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>生态 / 工具</th>
+                <th>典型路径 / 命令</th>
+                <th>常见占用</th>
+                <th>安全清理建议</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><strong>Xcode 编译与真机</strong></td>
+                <td><code>~/Library/Developer/Xcode/DerivedData</code><br><code>~/Library/Developer/Xcode/iOS DeviceSupport</code></td>
+                <td>15 GB ~ 80 GB</td>
+                <td><code>DerivedData</code> 可随时全清；<code>DeviceSupport</code> 仅保留最新 1~2 个 iOS 版本。</td>
+              </tr>
+              <tr>
+                <td><strong>Xcode 模拟器</strong></td>
+                <td><code>~/Library/Developer/CoreSimulator/Caches</code><br>命令：<code>xcrun simctl delete unavailable</code></td>
+                <td>10 GB ~ 40 GB</td>
+                <td>通过 <code>Process</code> 调用 <code>xcrun simctl</code> 比直接删目录更安全。</td>
+              </tr>
+              <tr>
+                <td><strong>Homebrew</strong></td>
+                <td><code>~/Library/Caches/Homebrew</code></td>
+                <td>2 GB ~ 15 GB</td>
+                <td>直接清理下载包缓存，或执行 <code>brew cleanup --prune=all</code>。</td>
+              </tr>
+              <tr>
+                <td><strong>前端 (Node/pnpm)</strong></td>
+                <td><code>~/.npm/_cacache</code>、<code>~/Library/pnpm/store</code><br>工作区 <code>**/node_modules</code></td>
+                <td>5 GB ~ 50 GB</td>
+                <td>项目内 <code>node_modules</code> 按“最后修改时间 &gt; 30 天”筛选清理。</td>
+              </tr>
+              <tr>
+                <td><strong>Python / UV / Conda</strong></td>
+                <td><code>~/Library/Caches/pip</code>、<code>~/.cache/uv</code><br><code>~/miniconda3/pkgs</code></td>
+                <td>3 GB ~ 30 GB</td>
+                <td>Wheel 缓存均可安全删除；虚拟环境 <code>.venv</code> 按项目活跃度提示。</td>
+              </tr>
+              <tr>
+                <td><strong>Rust / SwiftPM</strong></td>
+                <td><code>~/.cargo/registry/cache</code>、<code>~/Library/Caches/org.swift.swiftpm</code><br>工作区 <code>**/target</code>、<code>**/.build</code></td>
+                <td>5 GB ~ 40 GB</td>
+                <td>与 <code>Cargo.toml</code> / <code>Package.swift</code> 同级目录确认后再清理构建产物。</td>
+              </tr>
+              <tr>
+                <td><strong>本地 AI 模型</strong></td>
+                <td><code>~/.cache/huggingface/hub</code>、<code>~/.ollama/models</code></td>
+                <td>20 GB ~ 200 GB</td>
+                <td><strong>严禁归入自动清理！</strong>仅在“大文件/模型透视”页按模型名列出供手动管理。</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h3 id="sub-apfs">1.3 APFS 与 iCloud 的四大深坑（AI 写清理工具 90% 会踩）</h3>
+        <div class="callout danger">
+          <div class="callout-title">🚨 坑 1：统计文件大小用错 Key，导致“扫描结果比硬盘还大”</div>
+          <p>APFS 支持稀疏文件（Sparse Files，如 Docker 虚拟磁盘）和写时复制克隆（Clonefiles）。如果 AI 用了 <code>URLResourceKey.fileSizeKey</code>（逻辑大小），一个实际只占 4GB 的虚拟磁盘可能被算成 64GB。<strong>必须优先使用 <code>totalFileAllocatedSizeKey ?? fileAllocatedSizeKey</code></strong>，并对硬链接按 <code>(volumeIdentifier, fileResourceIdentifier)</code>（即 dev + inode）去重。</p>
+        </div>
+
+        <div class="callout warn">
+          <div class="callout-title">⚠️ 坑 2：扫描 iCloud Drive 目录触发“疯狂下载回本地”</div>
+          <p>在 macOS 上，未下载到本地的 iCloud 文件（Dataless Files / <code>.icloud</code> 占位符）如果被普通文件 API 打开或读取内容，系统会自动触发从云端下载，瞬间把硬盘撑爆。扫描器遇到 <code>ubiquitousItemDownloadingStatusKey == .notDownloaded</code> 或带 <code>SF_DATALESS</code> 标志的文件时，<strong>必须立刻跳过，且计为 0 字节本地占用</strong>。</p>
+        </div>
+
+        <div class="grid-2">
+          <div class="card">
+            <div class="card-title">坑 3：删了 50GB，Finder 可用空间没变？</div>
+            <p class="card-desc">这是 <strong>APFS Local Snapshots（时间机器本地快照）</strong> 和 <strong>Purgeable Space（可清除空间）</strong> 导致的。</p>
+            <ul style="font-size:0.84rem; margin-left:16px;">
+              <li>磁盘剩余空间应同时展示 <code>volumeAvailableCapacityForImportantUsageKey</code>（含可清除空间）与真实可用空间。</li>
+              <li>可在工具内只读调用 <code>tmutil listlocalsnapshots /</code> 提示用户快照占用情况。</li>
+            </ul>
+          </div>
+          <div class="card">
+            <div class="card-title">坑 4：符号链接循环与路径穿越</div>
+            <p class="card-desc">遍历目录时绝不能跟随符号链接（Symlink），否则可能陷入死循环，甚至顺着软链把外部挂载盘或系统重要目录删掉。</p>
+            <ul style="font-size:0.84rem; margin-left:16px;">
+              <li>遍历必须检查 <code>isSymbolicLinkKey == true</code> 直接跳过。</li>
+              <li>所有待删除路径必须经 <code>standardizedFileURL</code> 校验，确保未逃逸出白名单根目录。</li>
+            </ul>
+          </div>
+        </div>
+      </section>
+
+      <!-- Section 2 -->
+      <section id="sec-permissions">
+        <h2><span class="sec-num">2</span>权限模型：FDA、SIP 与提权策略</h2>
+
+        <h3 id="sub-fda">2.1 关闭沙盒 + Full Disk Access（完全磁盘访问权限）</h3>
+        <p>
+          本地清理工具需要自由扫描 <code>~/Library</code>、<code>~/Downloads</code>、<code>/Applications</code> 等目录，<strong>个人自用必须在 <code>project.yml</code> 中关闭 App Sandbox</strong>。但在 macOS 26 的 TCC 隐私保护下，即使关闭沙盒，访问 Safari 缓存、Mail 附件、Time Machine 状态和部分 App Containers 仍需要用户手动授予 <strong>Full Disk Access（完全磁盘访问权限）</strong>。
+        </p>
+
+        <div class="code-block">
+          <div class="code-header">
+            <span>Core/Permissions/FullDiskAccessChecker.swift · 检测权限与一键跳转系统设置</span>
+            <button class="copy-btn" onclick="copyCode(this)">复制</button>
+          </div>
+          <pre><code>import AppKit
+import Foundation
+
+enum FullDiskAccessChecker {
+    /// macOS 没有官方公开的 FDA 查询 API，业界通用做法是探测受 TCC 保护的只读路径
+    static func hasFullDiskAccess() -&gt; Bool {
+        let home = FileManager.default.homeDirectoryForCurrentUser
+        let protectedPaths = [
+            home.appendingPathComponent("Library/Safari/Bookmarks.plist").path,
+            home.appendingPathComponent("Library/Application Support/com.apple.TCC/TCC.db").path,
+            "/Library/Application Support/com.apple.TCC/TCC.db"
+        ]
+        for path in protectedPaths {
+            if FileManager.default.isReadableFile(atPath: path) {
+                return true
+            }
+        }
+        // 兜底探测：尝试列举 ~/Library/Mail 目录
+        let mailPath = home.appendingPathComponent("Library/Mail").path
+        if (try? FileManager.default.contentsOfDirectory(atPath: mailPath)) != nil {
+            return true
+        }
+        return false
+    }
+
+    /// 直接打开 macOS 系统设置 -&gt; 隐私与安全性 -&gt; 完全磁盘访问权限
+    @MainActor
+    static func openSystemSettings() {
+        guard let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles") else {
+            return
+        }
+        NSWorkspace.shared.open(url)
+    }
+}</code></pre>
+        </div>
+
+        <h3 id="sub-priv">2.2 用户级权限 vs 管理员 Root 提权决策</h3>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>权限级别</th>
+                <th>可覆盖范围</th>
+                <th>实现复杂度</th>
+                <th>个人自用建议</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><strong>普通用户 + FDA</strong></td>
+                <td>全部 <code>~/Library</code>、开发者缓存、<code>~/Downloads</code>、废纸篓、用户态 App 残留（占个人电脑 <strong>85%~95%</strong> 可清理空间）。</td>
+                <td><strong>低</strong>（无需 XPC / Daemon）</td>
+                <td><strong>MVP 阶段强烈首选</strong>，开发快、最安全，绝不会把系统搞崩。</td>
+              </tr>
+              <tr>
+                <td><strong>按需管理员授权</strong></td>
+                <td><code>/Library/Caches</code>、<code>/private/var/log</code>、<code>/Library/LaunchDaemons</code>（系统级卸载残留）。</td>
+                <td><strong>中</strong>（<code>SMAppService.daemon</code> + XPC，或按需触发认证脚本）</td>
+                <td>二期按需引入。若使用后台守护进程，必须用现代 <code>SMAppService</code>（<code>SMJobBless</code> 已废弃）。</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- Section 3 -->
+      <section id="sec-engine">
+        <h2><span class="sec-num">3</span>百万文件极速扫描引擎与安全防护罩</h2>
+
+        <h3 id="sub-scanner">3.1 Swift 6 高性能并行磁盘扫描器（APFS 优化版）</h3>
+        <p>
+          为了在 Apple Silicon 的高速 SSD 上做到 10 秒内扫描数十万文件且界面保持 120Hz 丝滑流畅，扫描引擎必须满足：<strong>① 纯后台 <code>actor</code> / <code>nonisolated</code> 执行；② 批量预取 <code>URLResourceKey</code> 减少系统调用次数；③ <code>AsyncStream</code> 节流上报进度（每 100ms 刷新一次 UI，绝不每扫一个文件就刷新）；④ 严格处理硬链接去重与 iCloud 占位符跳过。</strong>
+        </p>
+
+        <div class="code-block">
+          <div class="code-header">
+            <span>Core/Scanner/DiskScanner.swift · Swift 6 并行扫描 + APFS 实际块统计</span>
+            <button class="copy-btn" onclick="copyCode(this)">复制</button>
+          </div>
+          <pre><code>import Foundation
+
+struct ScannedItem: Identifiable, Sendable {
+    let id = UUID()
+    let url: URL
+    let allocatedBytes: UInt64
+    let modifiedDate: Date
+    let isDirectory: Bool
+}
+
+struct ScanProgress: Sendable {
+    let scannedFiles: Int
+    let totalBytes: UInt64
+    let currentPath: String
+}
+
+/// 负责在后台安全、准确地计算单个目录的真实 APFS 磁盘占用
+enum FastDirectorySizer {
+    private static let resourceKeys: Set&lt;URLResourceKey&gt; = [
+        .isRegularFileKey,
+        .isSymbolicLinkKey,
+        .totalFileAllocatedSizeKey,
+        .fileAllocatedSizeKey,
+        .fileResourceIdentifierKey,
+        .contentModificationDateKey,
+        .ubiquitousItemDownloadingStatusKey
+    ]
+
+    /// 扫描指定根目录，跳过符号链接与未下载的 iCloud 占位文件，并对硬链接去重
+    static func scanDirectory(
+        at rootURL: URL,
+        onProgress: (@Sendable (ScanProgress) -&gt; Void)? = nil
+    ) async throws -&gt; (totalBytes: UInt64, fileCount: Int) {
+        let fm = FileManager.default
+        guard let enumerator = fm.enumerator(
+            at: rootURL,
+            includingPropertiesForKeys: Array(resourceKeys),
+            options: [.skipsPackageDescendants], // 将 .app / .photoslibrary 视为整体或按需进入
+            errorHandler: { _, _ in true }       // 遇到无权限子目录跳过而不中断全局扫描
+        ) else {
+            return (0, 0)
+        }
+
+        var seenInodes = Set&lt;AnyHashable&gt;()
+        var totalBytes: UInt64 = 0
+        var fileCount = 0
+        var lastReport = ContinuousClock.now
+
+        for case let fileURL as URL in enumerator {
+            try Task.checkCancellation()
+
+            guard let values = try? fileURL.resourceValues(forKeys: resourceKeys) else {
+                continue
+            }
+
+            // 1. 严禁跟随符号链接，防止循环或越界统计
+            if values.isSymbolicLink == true { continue }
+
+            // 2. 严禁触碰未下载到本地的 iCloud 占位文件
+            if values.ubiquitousItemDownloadingStatus == .notDownloaded { continue }
+
+            // 3. 仅统计普通文件（目录本身元数据忽略或另计）
+            guard values.isRegularFile == true else { continue }
+
+            // 4. 硬链接去重（相同 inode 只算一次磁盘占用）
+            if let inode = values.fileResourceIdentifier as? AnyHashable {
+                if !seenInodes.insert(inode).inserted { continue }
+            }
+
+            // 5. 使用 APFS 实际分配字节数，避开稀疏文件虚高陷阱
+            let bytes = UInt64(values.totalFileAllocatedSize ?? values.fileAllocatedSize ?? 0)
+            totalBytes += bytes
+            fileCount += 1
+
+            // 6. 节流上报 UI（每 100ms 一次），防止主线程被刷新打爆
+            if let onProgress, ContinuousClock.now - lastReport &gt; .milliseconds(100) {
+                lastReport = ContinuousClock.now
+                onProgress(ScanProgress(
+                    scannedFiles: fileCount,
+                    totalBytes: totalBytes,
+                    currentPath: fileURL.path
+                ))
+            }
+        }
+
+        return (totalBytes, fileCount)
+    }
+}</code></pre>
+        </div>
+
+        <div class="callout tip">
+          <div class="callout-title">⚡ 进阶性能榨干：当目录超过 50 万个小文件时</div>
+          <p><code>FileManager.enumerator</code> 对绝大多数 10 万级文件场景只需 2~5 秒。如果你需要做“全盘树状图透视（100 万+ 文件）”，可以让 Claude Code 用 C 互操作封装 macOS 专属的 <code>getattrlistbulk()</code> 系统调用，并按顶级子目录拆分为 <code>TaskGroup</code>（并发上限设为 <code>ProcessInfo.processInfo.activeProcessorCount</code>），吞吐量可再提升 3~5 倍。</p>
+        </div>
+
+        <h3 id="sub-guard">3.2 <code>SafetyGuard</code>：代码级硬编码安全防护罩</h3>
+        <p>
+          清理软件最重要的模块不是扫描器，而是<strong>删除拦截器</strong>。所有清理执行动作必须经过单一入口 <code>SafetyGuard.safeTrash(urls:dryRun:)</code>，在代码底层焊死防误删护栏。
+        </p>
+
+        <div class="code-block">
+          <div class="code-header">
+            <span>Core/Cleaner/SafetyGuard.swift · 绝对禁区拦截 + 默认进废纸篓 + 审计日志</span>
+            <button class="copy-btn" onclick="copyCode(this)">复制</button>
+          </div>
+          <pre><code>import Foundation
+
+enum CleanerSafetyError: LocalizedError {
+    case forbiddenPath(String)
+    case symlinkTargetRejected(String)
+    case iCloudProtected(String)
+
+    var errorDescription: String? {
+        switch self {
+        case .forbiddenPath(let p): return "安全拦截：禁止清理受保护路径 \(p)"
+        case .symlinkTargetRejected(let p): return "安全拦截：拒绝清理符号链接 \(p)"
+        case .iCloudProtected(let p): return "安全拦截：禁止清理 iCloud 同步路径 \(p)"
+        }
+    }
+}
+
+struct CleanOperationRecord: Codable, Sendable {
+    let timestamp: Date
+    let originalPath: String
+    let trashedPath: String?
+    let freedBytes: UInt64
+    let isDryRun: Bool
+}
+
+actor SafetyGuard {
+    private let homePath = FileManager.default.homeDirectoryForCurrentUser.standardizedFileURL.path
+
+    /// 绝对禁区前缀（硬编码，任何外部 JSON 规则都无法绕过）
+    private var forbiddenExactOrPrefixes: [String] {
+        [
+            "/",
+            "/System",
+            "/usr",
+            "/bin",
+            "/sbin",
+            "/Applications",
+            "/Users",
+            homePath,
+            "\(homePath)/Desktop",
+            "\(homePath)/Documents",
+            "\(homePath)/Pictures",
+            "\(homePath)/Movies",
+            "\(homePath)/Music",
+            "\(homePath)/.ssh",
+            "\(homePath)/.gnupg",
+            "\(homePath)/Library",
+            "\(homePath)/Library/Keychains",
+            "\(homePath)/Library/Mobile Documents",
+            "\(homePath)/Library/Photos",
+            "\(homePath)/Library/Messages",
+            "\(homePath)/Library/Mail",
+            "\(homePath)/Library/Cookies"
+        ]
+    }
+
+    /// 校验路径是否允许清理（绝不允许删除根级目录或禁区子目录）
+    func validate(url: URL) throws {
+        let standardized = url.standardizedFileURL
+        let path = standardized.path
+
+        // 1. 禁止删除符号链接本身或穿越后的目标
+        let values = try? standardized.resourceValues(forKeys: [.isSymbolicLinkKey, .isUbiquitousItemKey])
+        if values?.isSymbolicLink == true {
+            throw CleanerSafetyError.symlinkTargetRejected(path)
+        }
+        if values?.isUbiquitousItem == true || path.contains("/Library/Mobile Documents/") {
+            throw CleanerSafetyError.iCloudProtected(path)
+        }
+
+        // 2. 禁止精确匹配关键根目录，且禁止触碰高危禁区的任何子项
+        let strictSubtreeBlocks = [
+            "/System", "/usr", "/bin", "/sbin",
+            "\(homePath)/.ssh", "\(homePath)/.gnupg",
+            "\(homePath)/Library/Keychains",
+            "\(homePath)/Library/Mobile Documents",
+            "\(homePath)/Library/Photos",
+            "\(homePath)/Library/Messages",
+            "\(homePath)/Library/Mail"
+        ]
+        if forbiddenExactOrPrefixes.contains(path) {
+            throw CleanerSafetyError.forbiddenPath(path)
+        }
+        for blocked in strictSubtreeBlocks where path == blocked || path.hasPrefix(blocked + "/") {
+            throw CleanerSafetyError.forbiddenPath(path)
+        }
+        // 3. 永远不碰任何 Git 仓库元数据
+        if path.contains("/.git/") || path.hasSuffix("/.git") {
+            throw CleanerSafetyError.forbiddenPath(path)
+        }
+    }
+
+    /// 唯一允许的清理执行入口：强制先校验，且默认移入废纸篓（可撤销）
+    func safeTrash(urls: [URL], dryRun: Bool) throws -&gt; [CleanOperationRecord] {
+        var records: [CleanOperationRecord] = []
+        let fm = FileManager.default
+
+        for url in urls {
+            try validate(url: url)
+            let size = UInt64((try? url.resourceValues(forKeys: [.totalFileAllocatedSizeKey]).totalFileAllocatedSize) ?? 0)
+
+            if dryRun {
+                records.append(CleanOperationRecord(
+                    timestamp: Date(),
+                    originalPath: url.path,
+                    trashedPath: nil,
+                    freedBytes: size,
+                    isDryRun: true
+                ))
+            } else {
+                var resultingURL: NSURL?
+                try fm.trashItem(at: url, resultingItemURL: &amp;resultingURL)
+                records.append(CleanOperationRecord(
+                    timestamp: Date(),
+                    originalPath: url.path,
+                    trashedPath: resultingURL?.path,
+                    freedBytes: size,
+                    isDryRun: false
+                ))
+            }
+        }
+        return records
+    }
+}</code></pre>
+        </div>
+
+        <h3 id="sub-rules-json">3.3 声明式清理规则配置（规则与代码解耦）</h3>
+        <p>把要扫描的路径做成内置 JSON（支持用户后续在设置里增删自定义规则），比把几十条路径硬编码在 Swift 里更好维护。</p>
+        <div class="code-block">
+          <div class="code-header">
+            <span>Sources/Resources/cleaner_rules.json</span>
+            <button class="copy-btn" onclick="copyCode(this)">复制</button>
+          </div>
+          <pre><code>[
+  {
+    "id": "user-caches",
+    "category": "systemCache",
+    "name": "用户应用缓存",
+    "riskLevel": "L0",
+    "defaultSelected": true,
+    "paths": ["~/Library/Caches"],
+    "mode": "childrenOnly",
+    "excludePatterns": ["com.apple.bird*", "CloudKit*", "com.apple.nsurlsessiond*"]
+  },
+  {
+    "id": "xcode-derived-data",
+    "category": "developer",
+    "name": "Xcode DerivedData 编译缓存",
+    "riskLevel": "L2",
+    "defaultSelected": true,
+    "paths": ["~/Library/Developer/Xcode/DerivedData"],
+    "mode": "childrenOnly",
+    "excludePatterns": []
+  },
+  {
+    "id": "homebrew-cache",
+    "category": "developer",
+    "name": "Homebrew 下载缓存",
+    "riskLevel": "L2",
+    "defaultSelected": true,
+    "paths": ["~/Library/Caches/Homebrew"],
+    "mode": "childrenOnly",
+    "excludePatterns": []
+  },
+  {
+    "id": "stale-installers",
+    "category": "downloads",
+    "name": "30 天前的安装包 (.dmg/.pkg)",
+    "riskLevel": "L1",
+    "defaultSelected": false,
+    "paths": ["~/Downloads"],
+    "mode": "matchingFiles",
+    "extensions": ["dmg", "pkg"],
+    "olderThanDays": 30
+  }
+]</code></pre>
+        </div>
+      </section>
+
+      <!-- Section 4 -->
+      <section id="sec-ai">
+        <h2><span class="sec-num">4</span>Antigravity / Claude / Codex 协同开发规范</h2>
+        <p>
+          垃圾清理软件属于<strong>高危破坏性工具</strong>（一个路径拼接 Bug 就可能毁掉个人数据）。因此三端分工必须引入专门的<strong>“安全红队审计”</strong>环节：
+        </p>
+
+        <div class="flow-steps">
+          <div class="flow-step">
+            <div class="flow-step-num">Antigravity</div>
+            <div class="flow-step-title">工程脚手架 &amp; UI</div>
+            <div class="flow-step-desc">生成 XcodeGen 工程、macOS 26 三栏界面、FDA 权限引导与扫描动画。</div>
+          </div>
+          <div class="flow-step">
+            <div class="flow-step-num">Claude Code</div>
+            <div class="flow-step-title">核心引擎 &amp; 防护罩</div>
+            <div class="flow-step-desc">编写 Swift 6 并行扫描器、APFS 块统计、<code>SafetyGuard</code> 与 App 残留匹配。</div>
+          </div>
+          <div class="flow-step">
+            <div class="flow-step-num">Codex CLI</div>
+            <div class="flow-step-title">安全红队 &amp; 单测</div>
+            <div class="flow-step-desc">专查路径穿越、符号链接、空路径、iCloud 误删，并用临时沙盒目录写边界单测。</div>
+          </div>
+          <div class="flow-step">
+            <div class="flow-step-num">沙盒预演</div>
+            <div class="flow-step-title">Mock 目录实测</div>
+            <div class="flow-step-desc">所有清理逻辑必须先在 <code>/tmp/CleanSweepSandbox</code> 假目录跑通，再切回真实目录。</div>
+          </div>
+        </div>
+
+        <h3 id="sub-agents-md">4.1 清理工具专用 <code>AGENTS.md</code>（直接复制到项目根目录）</h3>
+        <div class="code-block">
+          <div class="code-header">
+            <span>AGENTS.md（软链给 Claude：ln -s AGENTS.md CLAUDE.md）</span>
+            <button class="copy-btn" onclick="copyCode(this)">复制</button>
+          </div>
+          <pre><code># macOS 26 Disk Cleaner &amp; Analyzer Engineering Rules (Apple Silicon Only)
+
+## 1. Platform &amp; Project Management
+- Target: macOS 26.0+ (Tahoe), Apple Silicon (arm64) ONLY. Swift 6 with `SWIFT_STRICT_CONCURRENCY = complete`.
+- Sandbox: Disabled (`ENABLE_APP_SANDBOX = NO`) for local personal utility. Handle Full Disk Access (FDA) gracefully.
+- NEVER edit `*.xcodeproj/project.pbxproj` manually. Always update `project.yml` and run `xcodegen generate`.
+
+## 2. File System &amp; Deletion Safety (HIGHEST PRIORITY — ZERO TOLERANCE)
+- NEVER call `FileManager.default.removeItem` anywhere in production code. ALWAYS route deletions through `SafetyGuard.safeTrash(urls:dryRun:)` which calls `FileManager.default.trashItem`.
+- NEVER follow symbolic links during scanning or deletion (`isSymbolicLinkKey == true` MUST be skipped).
+- NEVER touch or trigger downloads on iCloud dataless files (`ubiquitousItemDownloadingStatusKey == .notDownloaded`) or `~/Library/Mobile Documents`.
+- Hardcode forbidden protected paths (`/System`, `/usr`, `~/Library/Keychains`, `~/Library/Photos`, `~/Library/Messages`, `~/Library/Mail`, `.git`, `.ssh`) inside `SafetyGuard` so no JSON rule or user input can bypass them.
+- Every cleaning action MUST support Dry-Run preview and write a JSON audit log to `~/Library/Application Support/CleanSweep/logs/`.
+
+## 3. APFS Disk Usage Accuracy
+- ALWAYS calculate disk space using `totalFileAllocatedSizeKey ?? fileAllocatedSizeKey` (actual APFS blocks), NEVER `fileSizeKey`.
+- Deduplicate hard links via `(fileResourceIdentifierKey)` during directory traversal.
+
+## 4. Swift 6 Concurrency &amp; macOS 26 Liquid Glass
+- Use `@MainActor @Observable` for ViewModels; NEVER use `ObservableObject` / `@Published` / `DispatchQueue`.
+- All directory scanning, hashing, and `Process` calls (`xcrun`, `tmutil`, `brew`) MUST run off the main actor.
+- Throttle scan progress callbacks to &gt;= 100ms intervals so SwiftUI remains smooth.
+- Apply `.glassEffect(...)` AFTER layout modifiers and wrap floating controls in `GlassEffectContainer`.
+
+## 5. Mandatory Testing &amp; Build Verification
+- NEVER run destructive tests against the user's real `~/` directory. Unit tests MUST create isolated fixtures inside `FileManager.default.temporaryDirectory`.
+- After ANY change, run `./scripts/build.sh` and confirm 0 compiler errors, 0 Swift 6 concurrency warnings, and 100% passing Swift Testing (`@Test`) tests.</code></pre>
+        </div>
+
+        <h3 id="sub-xcodegen">4.2 <code>project.yml</code> 工程模板</h3>
+        <div class="code-block">
+          <div class="code-header">
+            <span>project.yml（XcodeGen · 关闭沙盒 · 纯 ARM64）</span>
+            <button class="copy-btn" onclick="copyCode(this)">复制</button>
+          </div>
+          <pre><code>name: CleanSweep
+options:
+  bundleIdPrefix: com.local.cleansweep
+  deploymentTarget:
+    macOS: "26.0"
+  createIntermediateGroups: true
+
+settings:
+  base:
+    SWIFT_VERSION: "6.0"
+    SWIFT_STRICT_CONCURRENCY: complete
+    ARCHS: arm64
+    ONLY_ACTIVE_ARCH: YES
+    MACOSX_DEPLOYMENT_TARGET: "26.0"
+    ENABLE_APP_SANDBOX: NO
+    ENABLE_HARDENED_RUNTIME: NO
+
+packages:
+  Defaults:
+    url: https://github.com/sindresorhus/Defaults
+    from: 9.0.0
+
+targets:
+  CleanSweep:
+    type: application
+    platform: macOS
+    sources:
+      - path: Sources
+    dependencies:
+      - package: Defaults
+    info:
+      path: Sources/App/Info.plist
+      properties:
+        CFBundleDisplayName: CleanSweep
+        LSMinimumSystemVersion: "26.0"
+        NSPrincipalClass: NSApplication
+        NSHighResolutionCapable: true
+
+  CleanSweepTests:
+    type: bundle.unit-test
+    platform: macOS
+    sources:
+      - path: Tests
+    dependencies:
+      - target: CleanSweep</code></pre>
+        </div>
+      </section>
+
+      <!-- Section 5 -->
+      <section id="sec-ui">
+        <h2><span class="sec-num">5</span>macOS 26 原生交互与空间可视化规划</h2>
+        <p>
+          参考 Apple HIG 与 CleanMyMac / Pearcleaner 的交互精髓，推荐采用 <strong>两栏/三栏 <code>NavigationSplitView</code> + 底部 Liquid Glass 悬浮操作胶囊</strong>：
+        </p>
+
+        <div class="grid-3">
+          <div class="card">
+            <div class="card-title">1. 智能一键扫描</div>
+            <p class="card-desc">顶部展示 APFS 磁盘健康条（已用 / 可清除 / 真实可用），一键并发扫描 L0 缓存 + L2 开发者垃圾，给出保守释放预估。</p>
+          </div>
+          <div class="card">
+            <div class="card-title">2. 开发者专项清理</div>
+            <p class="card-desc">专为工程师设计：按 Xcode / Homebrew / Node / Python / Rust 分组，支持扫描指定代码目录下 N 天未改的构建产物。</p>
+          </div>
+          <div class="card">
+            <div class="card-title">3. 大文件空间透视</div>
+            <p class="card-desc">用 SwiftUI <code>Canvas</code> 绘制交互式 <strong>Squarified Treemap（矩形树图）</strong>，点击色块层层下钻，右键直接在 Finder 中显示。</p>
+          </div>
+          <div class="card">
+            <div class="card-title">4. App 彻底卸载器</div>
+            <p class="card-desc">读取 <code>/Applications/*.app/Contents/Info.plist</code> 的 <code>CFBundleIdentifier</code>，精准匹配 <code>Application Support</code>、<code>Preferences</code>、<code>Caches</code>、<code>LaunchAgents</code> 残留。</p>
+          </div>
+          <div class="card">
+            <div class="card-title">5. Dry-Run 确认抽屉</div>
+            <p class="card-desc">点击“清理”前弹出清单抽屉：明确标注“移入废纸篓（可恢复）”与精确路径列表，支持单条反选。</p>
+          </div>
+          <div class="card">
+            <div class="card-title">6. 清理历史与审计</div>
+            <p class="card-desc">记录每次清理的时间、释放字节数与原始路径，随时可查看或打开废纸篓放回。</p>
+          </div>
+        </div>
+      </section>
+
+      <!-- Section 6 -->
+      <section id="sec-github">
+        <h2><span class="sec-num">6</span>GitHub 高质量最佳实践项目精选</h2>
+        <p>
+          以下是清理工具与磁盘分析领域最值得精读和“抄作业”的开源仓库，覆盖 <strong>App 残留匹配、Xcode 清理、开发者垃圾规则、超高速磁盘统计与 macOS 26 UI</strong>：
+        </p>
+
+        <div class="repo-card">
+          <div class="repo-header">
+            <a class="repo-name" href="https://github.com/alienator88/Pearcleaner" target="_blank" rel="noopener">alienator88/Pearcleaner</a>
+            <div class="repo-meta">
+              <span class="badge green">Swift / SwiftUI 标杆</span>
+              <span class="badge">App 卸载与孤儿残留</span>
+            </div>
+          </div>
+          <p class="card-desc">目前 GitHub 上最受欢迎的开源原生 macOS 应用清理与残留扫描工具（免费开源替代 AppCleaner / CleanMyMac 卸载模块）。</p>
+          <ul class="repo-points">
+            <li><strong>抄什么</strong>：如何通过 Bundle ID + App Name 模糊匹配 <code>~/Library</code> 各子目录的关联文件、如何识别已卸载 App 的“孤儿文件（Orphaned Files）”以及 Homebrew Cask 联动清理。</li>
+          </ul>
+        </div>
+
+        <div class="repo-card">
+          <div class="repo-header">
+            <a class="repo-name" href="https://github.com/vashpan/xcode-dev-cleaner" target="_blank" rel="noopener">vashpan/xcode-dev-cleaner</a>
+            <div class="repo-meta">
+              <span class="badge purple">Swift 原生</span>
+              <span class="badge amber">Xcode 清理必看</span>
+            </div>
+          </div>
+          <p class="card-desc">经典的 macOS 原生 Xcode 垃圾清理工具（DevCleaner），代码结构非常干净，专门清理 <code>DerivedData</code>、<code>DeviceSupport</code>、<code>Archives</code> 与旧版文档缓存。</p>
+          <ul class="repo-points">
+            <li><strong>抄什么</strong>：如何解析 Xcode 各目录结构、按项目和 iOS 版本分组展示大小，以及如何在清理时正确保留最新真机调试符号。</li>
+          </ul>
+        </div>
+
+        <div class="repo-card">
+          <div class="repo-header">
+            <a class="repo-name" href="https://github.com/tbillington/kondo" target="_blank" rel="noopener">tbillington/kondo</a>
+            <div class="repo-meta">
+              <span class="badge teal">开发者垃圾规则库</span>
+              <span class="badge">20+ 语言生态</span>
+            </div>
+          </div>
+          <p class="card-desc">专门扫描并清理程序员工作区冗余构建产物的开源工具，内置极全的项目类型识别规则（Node、Rust、Swift、Python、Java、Gradle、Unity、Unreal、Godot 等）。</p>
+          <ul class="repo-points">
+            <li><strong>抄什么</strong>：直接借鉴它的项目特征识别逻辑（例如检测到 <code>Package.swift</code> 就扫 <code>.build</code>，检测到 <code>Cargo.toml</code> 就扫 <code>target</code>，检测到 <code>package.json</code> 就扫 <code>node_modules</code>），移植为你的 Swift 规则引擎。</li>
+          </ul>
+        </div>
+
+        <div class="repo-card">
+          <div class="repo-header">
+            <a class="repo-name" href="https://github.com/Byron/dua-cli" target="_blank" rel="noopener">Byron/dua-cli</a>
+            <div class="repo-meta">
+              <span class="badge green">极速并行遍历</span>
+              <span class="badge">硬链接去重</span>
+            </div>
+          </div>
+          <p class="card-desc">业界公认速度最快的并发磁盘空间分析器之一，擅长在秒级内扫描百万级文件并精确统计实际磁盘占用。</p>
+          <ul class="repo-points">
+            <li><strong>抄什么</strong>：并发目录树遍历策略、跨文件系统边界控制（不扫外接挂载卷）以及 inode 硬链接去重的精确算法。</li>
+          </ul>
+        </div>
+
+        <div class="grid-2">
+          <div class="repo-card" style="margin-bottom:0;">
+            <div class="repo-header">
+              <a class="repo-name" href="https://github.com/SohrabZ/swiftui-macos-app" target="_blank" rel="noopener">SohrabZ/swiftui-macos-app</a>
+              <span class="badge">macOS 26 UI</span>
+            </div>
+            <p class="card-desc">macOS 26 原生 Liquid Glass 与三栏侧边栏模板，直接复用其悬浮控制胶囊与设置弹窗结构。</p>
+          </div>
+          <div class="repo-card" style="margin-bottom:0;">
+            <div class="repo-header">
+              <a class="repo-name" href="https://github.com/sindresorhus/Defaults" target="_blank" rel="noopener">sindresorhus/Defaults</a>
+              <span class="badge green">Swift 6 基建</span>
+            </div>
+            <p class="card-desc">强类型、支持 SwiftUI 与 Swift 6 的偏好设置库，用于保存自定义白名单路径、扫描天数阈值与界面偏好。</p>
+          </div>
+        </div>
+      </section>
+
+      <!-- Section 7 -->
+      <section id="sec-prompts">
+        <h2><span class="sec-num">7</span>拿来即用的高质量 Prompt 模板库</h2>
+
+        <h3>模板 1：初始化项目与 FDA 权限闭环（给 Antigravity）</h3>
+        <div class="code-block">
+          <div class="code-header">
+            <span>Prompt · 搭建 CleanSweep 骨架与权限引导</span>
+            <button class="copy-btn" onclick="copyCode(this)">复制</button>
+          </div>
+          <pre><code>请严格阅读根目录的 AGENTS.md。
+现在我们要从零创建一个面向 macOS 26 (Apple Silicon) 的本地垃圾扫描与清理工具 "CleanSweep"：
+1. 按 AGENTS.md 创建目录结构、project.yml（XcodeGen，关闭沙盒）和 scripts/build.sh。
+2. 实现 FullDiskAccessChecker：启动时检测是否已获得完全磁盘访问权限；若未授权，在顶部展示柔和的 Liquid Glass 提示条，点击可一键跳转系统设置，并支持“重新检测”。
+3. 搭建 NavigationSplitView 两栏界面（左侧分类：智能扫描、系统缓存、开发者清理、大文件透视、清理日志；右侧主内容区 + 底部悬浮扫描/清理胶囊）。
+4. 完成后运行 ./scripts/build.sh 确保 0 error、0 Swift 6 concurrency warning。</code></pre>
+        </div>
+
+        <h3>模板 2：实现 APFS 扫描引擎与安全防护罩（给 Claude Code）</h3>
+        <div class="code-block">
+          <div class="code-header">
+            <span>Prompt · FastDirectorySizer + SafetyGuard + 单元测试</span>
+            <button class="copy-btn" onclick="copyCode(this)">复制</button>
+          </div>
+          <pre><code>请设计并实现 Core/Scanner 与 Core/Cleaner 核心模块：
+1. FastDirectorySizer：使用 totalFileAllocatedSizeKey 精确统计 APFS 实际块大小；跳过符号链接与未下载的 iCloud 占位文件；按 fileResourceIdentifierKey 对硬链接去重；支持 TaskGroup 并发扫描多个规则路径，并通过节流回调（&gt;=100ms）上报实时进度。
+2. SafetyGuard (actor)：硬编码保护所有 L3 禁区路径和 .git 目录，提供 validate(url:) 和 safeTrash(urls:dryRun:)，强制走 FileManager.default.trashItem 并输出 JSON 审计日志。
+3. 在 Tests/CoreTests 中使用 Swift Testing (@Test) 在临时目录（temporaryDirectory）创建模拟目录树、符号链接和假文件，编写覆盖“禁区拦截”“符号链接拒绝”“Dry-Run 不改动文件”“真实移入废纸篓”的完整单元测试。
+4. 运行 ./scripts/build.sh 验证编译和全部测试通过。</code></pre>
+        </div>
+
+        <h3>模板 3：实现开发者垃圾专项模块（给 Claude Code）</h3>
+        <div class="code-block">
+          <div class="code-header">
+            <span>Prompt · Xcode / Brew / Node / Python / Rust 清理引擎</span>
+            <button class="copy-btn" onclick="copyCode(this)">复制</button>
+          </div>
+          <pre><code>参考 kondo 和 DevCleaner 的思路，在 Features/DevCleaner 中实现开发者垃圾专项扫描：
+1. 系统工具链缓存：自动检测并统计 Xcode DerivedData、iOS DeviceSupport（按版本列出并默认排除最新版本）、Homebrew 缓存、SwiftPM 缓存、npm/pnpm/pip/uv/Cargo 缓存。
+2. 代码工作区扫描：允许用户添加 1 个或多个代码根目录（如 ~/Projects），仅扫描符合“特征文件 + 构建目录”配对的项（如 package.json + node_modules、Cargo.toml + target、Package.swift + .build），并展示每个项目的最后修改时间，支持一键筛选“超过 30 天未修改”。
+3. 严禁自动扫描或勾选 ~/.cache/huggingface 等本地 AI 模型目录，如发现超过 5GB 的模型目录仅在“空间提醒”卡片中只读展示。</code></pre>
+        </div>
+
+        <h3>模板 4：破坏性操作安全红队审计（给 Codex CLI）</h3>
+        <div class="code-block">
+          <div class="code-header">
+            <span>Prompt · 清理软件专项安全红队 Code Review</span>
+            <button class="copy-btn" onclick="copyCode(this)">复制</button>
+          </div>
+          <pre><code>请作为安全红队工程师，严格审计当前仓库（或 git diff）中所有涉及文件系统遍历与删除的代码，重点寻找以下灾难级漏洞：
+1. 是否存在任何绕过 SafetyGuard 直接调用 removeItem / unlink / rm -rf 的代码？
+2. 路径拼接（appendingPathComponent）或空字符串/相对路径（如 ".."、"~"）是否可能导致清空整个父目录？
+3. 如果某缓存目录内部被放了一个指向 ~/Documents 的符号链接，当前扫描和清理逻辑是否会误删目标目录？
+4. 遍历时是否可能读取文件内容或元数据导致 iCloud Dataless 文件被意外触发云端下载？
+5. 是否存在用 fileSizeKey 替代 fileAllocatedSizeKey 导致稀疏文件统计虚高的问题？
+请按严重程度（Critical / High / Medium）列出问题并给出最小修复 Patch。</code></pre>
+        </div>
+      </section>
+
+      <!-- Section 8 -->
+      <section id="sec-checklist">
+        <h2><span class="sec-num">8</span>上线前 12 项高危安全与性能验收清单（可勾选）</h2>
+        <p>在允许工具清理你真实主目录前，必须逐项完成以下 12 项验收：</p>
+        <ul class="checklist" id="checklist">
+          <li><input type="checkbox"><span><strong>全局搜索零 <code>removeItem</code></strong>：在全仓库搜索 <code>removeItem</code>、<code>unlink</code>、<code>rm -rf</code>，确认为 0 命中。</span></li>
+          <li><input type="checkbox"><span><strong>假目录沙盒预演</strong>：在 <code>/tmp/CleanSweepMock</code> 构造假缓存、假项目、符号链接，完整跑通扫描 → Dry-Run → 清理 → 废纸篓验证。</span></li>
+          <li><input type="checkbox"><span><strong>符号链接穿越攻击测试</strong>：在测试缓存目录中放入指向测试文档目录的 Symlink，确认 <code>SafetyGuard</code> 直接拦截且目标目录完好无损。</span></li>
+          <li><input type="checkbox"><span><strong>L3 禁区拦截测试</strong>：尝试将 <code>~/Library/Keychains</code>、<code>~/Library/Mobile Documents</code>、<code>.git</code> 传入清理入口，确认 100% 抛出安全异常。</span></li>
+          <li><input type="checkbox"><span><strong>iCloud 零下载验证</strong>：在开启“优化 Mac 储存空间”的机器上扫描，活动监视器网络页确认无 <code>bird</code> / <code>cloudd</code> 异常下载流量。</span></li>
+          <li><input type="checkbox"><span><strong>APFS 实际块核对</strong>：找一个大目录与终端 <code>du -sh</code> 对比，误差在合理范围内（不会出现稀疏文件虚高 10 倍的情况）。</span></li>
+          <li><input type="checkbox"><span><strong>FDA 权限闭环</strong>：在系统设置中关闭再开启完全磁盘访问权限，App 状态检测与引导跳转准确无误。</span></li>
+          <li><input type="checkbox"><span><strong>中途取消响应</strong>：扫描进行到一半点击“取消”按钮，后台 <code>Task</code> 在 200ms 内停止，CPU 迅速归零。</span></li>
+          <li><input type="checkbox"><span><strong>大目录性能压测</strong>：扫描包含 20 万+ 文件的 <code>~/Library</code> 与代码目录，界面无卡顿、内存占用稳定在 300MB 以内。</span></li>
+          <li><input type="checkbox"><span><strong>审计日志可追溯</strong>：每次清理后检查 <code>logs/</code> 下的 JSON 文件，确认完整记录了原始路径、废纸篓路径与释放大小。</span></li>
+          <li><input type="checkbox"><span><strong>AI 模型目录保护</strong>：确认本地大模型目录（如 <code>huggingface</code> / <code>ollama</code>）不会被任何“一键清理”默认勾选。</span></li>
+          <li><input type="checkbox"><span><strong>Release 脱离 Xcode 验证</strong>：执行 <code>scripts/install_local.sh</code> 安装到 <code>/Applications</code> 后双击运行，授权 FDA 并完成真实 Dry-Run 验证。</span></li>
+        </ul>
+      </section>
+
+      <footer>
+        <span>macOS 26 本地垃圾扫描与清理工具 · AI 协同开发手册（离线单文件 HTML）</span>
+        <span>适用工具链：Apple Silicon · Swift 6 · APFS · XcodeGen · Antigravity / Claude / Codex</span>
+      </footer>
+    </main>
+  </div>
+
+  <script>
+    function toggleTheme() {
+      const html = document.documentElement;
+      const btn = document.getElementById('themeBtn');
+      const isDark = html.getAttribute('data-theme') === 'dark';
+      html.setAttribute('data-theme', isDark ? 'light' : 'dark');
+      btn.textContent = isDark ? '🌙 暗色模式' : '☀️ 浅色模式';
+      try { localStorage.setItem('cleaner-handbook-theme', isDark ? 'light' : 'dark'); } catch (e) {}
+    }
+
+    (function initTheme() {
+      try {
+        const saved = localStorage.getItem('cleaner-handbook-theme');
+        if (saved === 'dark' || (!saved && window.matchMedia('(prefers-color-scheme: dark)').matches)) {
+          document.documentElement.setAttribute('data-theme', 'dark');
+          document.getElementById('themeBtn').textContent = '☀️ 浅色模式';
+        }
+      } catch (e) {}
+    })();
+
+    function toggleSidebar() {
+      document.getElementById('sidebar').classList.toggle('open');
+    }
+
+    document.querySelectorAll('.nav-link').forEach(link => {
+      link.addEventListener('click', () => {
+        document.getElementById('sidebar').classList.remove('open');
+      });
+    });
+
+    function copyCode(btn) {
+      const pre = btn.closest('.code-block').querySelector('pre');
+      navigator.clipboard.writeText(pre.innerText).then(() => {
+        const old = btn.textContent;
+        btn.textContent = '✓ 已复制';
+        btn.classList.add('copied');
+        setTimeout(() => {
+          btn.textContent = old;
+          btn.classList.remove('copied');
+        }, 1600);
+      });
+    }
+
+    document.querySelectorAll('.checklist li').forEach(li => {
+      const cb = li.querySelector('input[type="checkbox"]');
+      li.addEventListener('click', (e) => {
+        if (e.target !== cb) cb.checked = !cb.checked;
+        li.classList.toggle('done', cb.checked);
+      });
+    });
+
+    const sections = document.querySelectorAll('section[id], h3[id]');
+    const navLinks = document.querySelectorAll('.nav-link');
+    const observer = new IntersectionObserver(entries => {
+      entries.forEach(entry => {
+        if (entry.isIntersecting) {
+          const id = entry.target.getAttribute('id');
+          navLinks.forEach(l => {
+            l.classList.toggle('active', l.getAttribute('href') === '#' + id);
+          });
+        }
+      });
+    }, { rootMargin: '-20% 0px -70% 0px' });
+    sections.forEach(s => observer.observe(s));
+  </script>
+</body>
+</html>

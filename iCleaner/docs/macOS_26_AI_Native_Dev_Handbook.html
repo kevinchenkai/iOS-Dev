@@ -1,0 +1,1630 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="light">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>macOS 26 原生应用 AI 协同开发手册（Apple Silicon · Swift 6 · Antigravity / Claude / Codex）</title>
+  <style>
+    :root {
+      --bg: #ffffff;
+      --bg-secondary: #f5f5f7;
+      --bg-card: #ffffff;
+      --bg-code: #1d1d1f;
+      --bg-code-header: #2c2c2e;
+      --text: #1d1d1f;
+      --text-secondary: #515154;
+      --text-muted: #86868b;
+      --border: #e5e5ea;
+      --accent: #0071e3;
+      --accent-soft: rgba(0, 113, 227, 0.08);
+      --green: #1e8e3e;
+      --green-soft: rgba(30, 142, 62, 0.09);
+      --amber: #b25e09;
+      --amber-soft: rgba(245, 158, 11, 0.12);
+      --red: #c5221f;
+      --red-soft: rgba(197, 34, 31, 0.09);
+      --purple: #6e40c9;
+      --purple-soft: rgba(110, 64, 201, 0.09);
+      --shadow-sm: 0 1px 3px rgba(0, 0, 0, 0.04), 0 1px 2px rgba(0, 0, 0, 0.03);
+      --shadow-md: 0 6px 20px rgba(0, 0, 0, 0.06);
+      --glass-bg: rgba(255, 255, 255, 0.78);
+      --sidebar-w: 280px;
+      --radius: 14px;
+      --radius-sm: 8px;
+    }
+
+    [data-theme="dark"] {
+      --bg: #0f0f11;
+      --bg-secondary: #18181b;
+      --bg-card: #1c1c1f;
+      --bg-code: #121214;
+      --bg-code-header: #202024;
+      --text: #f5f5f7;
+      --text-secondary: #c7c7cc;
+      --text-muted: #8e8e93;
+      --border: #2c2c2e;
+      --accent: #2997ff;
+      --accent-soft: rgba(41, 151, 255, 0.14);
+      --green: #34c759;
+      --green-soft: rgba(52, 199, 89, 0.14);
+      --amber: #ffd60a;
+      --amber-soft: rgba(255, 214, 10, 0.14);
+      --red: #ff453a;
+      --red-soft: rgba(255, 69, 58, 0.14);
+      --purple: #bf5af2;
+      --purple-soft: rgba(191, 90, 242, 0.14);
+      --shadow-sm: 0 1px 3px rgba(0, 0, 0, 0.3);
+      --shadow-md: 0 8px 24px rgba(0, 0, 0, 0.4);
+      --glass-bg: rgba(22, 22, 25, 0.78);
+    }
+
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+
+    html {
+      scroll-behavior: smooth;
+      font-size: 15px;
+    }
+
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Helvetica Neue", "Microsoft YaHei", sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.72;
+      -webkit-font-smoothing: antialiased;
+      transition: background 0.2s ease, color 0.2s ease;
+    }
+
+    /* Top Glass Header */
+    .topbar {
+      position: fixed;
+      top: 0;
+      left: 0;
+      right: 0;
+      height: 58px;
+      background: var(--glass-bg);
+      backdrop-filter: saturate(180%) blur(18px);
+      -webkit-backdrop-filter: saturate(180%) blur(18px);
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 0 24px;
+      z-index: 100;
+    }
+
+    .topbar-left {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      font-weight: 600;
+      font-size: 1rem;
+      letter-spacing: -0.01em;
+    }
+
+    .logo-pill {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 28px;
+      height: 28px;
+      border-radius: 8px;
+      background: linear-gradient(135deg, #0071e3, #5856d6);
+      color: #fff;
+      font-size: 0.85rem;
+      font-weight: 700;
+    }
+
+    .topbar-right {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 6px 12px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      background: var(--bg-card);
+      color: var(--text);
+      font-size: 0.82rem;
+      font-weight: 500;
+      cursor: pointer;
+      transition: all 0.15s ease;
+      text-decoration: none;
+    }
+
+    .btn:hover {
+      border-color: var(--accent);
+      color: var(--accent);
+    }
+
+    .menu-toggle {
+      display: none;
+    }
+
+    /* Layout */
+    .layout {
+      display: flex;
+      padding-top: 58px;
+      min-height: 100vh;
+    }
+
+    /* Sidebar */
+    .sidebar {
+      position: fixed;
+      top: 58px;
+      left: 0;
+      bottom: 0;
+      width: var(--sidebar-w);
+      background: var(--bg-secondary);
+      border-right: 1px solid var(--border);
+      padding: 20px 16px 32px;
+      overflow-y: auto;
+      z-index: 90;
+    }
+
+    .sidebar-section-title {
+      font-size: 0.72rem;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      color: var(--text-muted);
+      margin: 16px 10px 8px;
+    }
+
+    .sidebar-section-title:first-child {
+      margin-top: 4px;
+    }
+
+    .nav-link {
+      display: block;
+      padding: 7px 10px;
+      border-radius: 8px;
+      color: var(--text-secondary);
+      text-decoration: none;
+      font-size: 0.88rem;
+      font-weight: 500;
+      transition: background 0.15s, color 0.15s;
+      margin-bottom: 2px;
+    }
+
+    .nav-link:hover {
+      background: var(--accent-soft);
+      color: var(--accent);
+    }
+
+    .nav-link.active {
+      background: var(--accent-soft);
+      color: var(--accent);
+      font-weight: 600;
+    }
+
+    .nav-sub {
+      padding-left: 22px;
+      font-size: 0.82rem;
+      font-weight: 400;
+    }
+
+    /* Main Content */
+    .main {
+      margin-left: var(--sidebar-w);
+      flex: 1;
+      max-width: 960px;
+      padding: 36px 48px 88px;
+    }
+
+    /* Hero */
+    .hero {
+      padding: 32px 36px;
+      border-radius: 20px;
+      background: linear-gradient(135deg, var(--bg-secondary) 0%, var(--accent-soft) 100%);
+      border: 1px solid var(--border);
+      margin-bottom: 40px;
+    }
+
+    .hero-badges {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-bottom: 16px;
+    }
+
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      padding: 3px 10px;
+      border-radius: 999px;
+      font-size: 0.76rem;
+      font-weight: 600;
+      background: var(--accent-soft);
+      color: var(--accent);
+    }
+
+    .badge.green { background: var(--green-soft); color: var(--green); }
+    .badge.purple { background: var(--purple-soft); color: var(--purple); }
+    .badge.amber { background: var(--amber-soft); color: var(--amber); }
+
+    .hero h1 {
+      font-size: 2rem;
+      line-height: 1.25;
+      letter-spacing: -0.025em;
+      margin-bottom: 12px;
+      font-weight: 700;
+    }
+
+    .hero p {
+      color: var(--text-secondary);
+      font-size: 1rem;
+      max-width: 720px;
+    }
+
+    .meta-grid {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 12px;
+      margin-top: 22px;
+    }
+
+    .meta-item {
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 10px 14px;
+    }
+
+    .meta-label {
+      font-size: 0.72rem;
+      color: var(--text-muted);
+      margin-bottom: 2px;
+    }
+
+    .meta-value {
+      font-size: 0.88rem;
+      font-weight: 600;
+      color: var(--text);
+    }
+
+    /* Typography */
+    section {
+      margin-bottom: 52px;
+      scroll-margin-top: 76px;
+    }
+
+    h2 {
+      font-size: 1.5rem;
+      font-weight: 700;
+      letter-spacing: -0.02em;
+      margin-bottom: 16px;
+      padding-bottom: 10px;
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+
+    .sec-num {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 28px;
+      height: 28px;
+      border-radius: 8px;
+      background: var(--accent-soft);
+      color: var(--accent);
+      font-size: 0.85rem;
+      font-weight: 700;
+      flex-shrink: 0;
+    }
+
+    h3 {
+      font-size: 1.12rem;
+      font-weight: 650;
+      margin: 24px 0 10px;
+      color: var(--text);
+      scroll-margin-top: 76px;
+    }
+
+    p {
+      margin-bottom: 12px;
+      color: var(--text-secondary);
+    }
+
+    ul, ol {
+      margin: 8px 0 16px 22px;
+      color: var(--text-secondary);
+    }
+
+    li {
+      margin-bottom: 6px;
+    }
+
+    strong {
+      color: var(--text);
+      font-weight: 600;
+    }
+
+    a {
+      color: var(--accent);
+      text-decoration: none;
+    }
+
+    a:hover {
+      text-decoration: underline;
+    }
+
+    code {
+      font-family: "SF Mono", Menlo, Monaco, Consolas, monospace;
+      font-size: 0.86em;
+      background: var(--bg-secondary);
+      border: 1px solid var(--border);
+      padding: 1px 5px;
+      border-radius: 5px;
+      color: var(--text);
+    }
+
+    /* Callouts */
+    .callout {
+      padding: 16px 18px;
+      border-radius: 12px;
+      margin: 18px 0;
+      border-left: 4px solid var(--accent);
+      background: var(--accent-soft);
+    }
+
+    .callout.tip { border-left-color: var(--green); background: var(--green-soft); }
+    .callout.warn { border-left-color: var(--amber); background: var(--amber-soft); }
+    .callout.danger { border-left-color: var(--red); background: var(--red-soft); }
+
+    .callout-title {
+      font-weight: 700;
+      font-size: 0.9rem;
+      margin-bottom: 6px;
+      color: var(--text);
+    }
+
+    .callout p:last-child, .callout ul:last-child {
+      margin-bottom: 0;
+    }
+
+    /* Cards & Grids */
+    .grid-2 {
+      display: grid;
+      grid-template-columns: repeat(2, 1fr);
+      gap: 16px;
+      margin: 16px 0 22px;
+    }
+
+    .grid-3 {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 14px;
+      margin: 16px 0 22px;
+    }
+
+    .card {
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 18px 20px;
+      box-shadow: var(--shadow-sm);
+      transition: transform 0.15s ease, border-color 0.15s ease;
+    }
+
+    .card:hover {
+      border-color: var(--accent);
+    }
+
+    .card-title {
+      font-size: 1rem;
+      font-weight: 700;
+      margin-bottom: 6px;
+      color: var(--text);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+
+    .card-desc {
+      font-size: 0.88rem;
+      color: var(--text-secondary);
+      margin-bottom: 10px;
+    }
+
+    .card-tags {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      margin-top: 10px;
+    }
+
+    .tag {
+      font-size: 0.74rem;
+      padding: 2px 8px;
+      border-radius: 6px;
+      background: var(--bg-secondary);
+      border: 1px solid var(--border);
+      color: var(--text-secondary);
+      font-family: "SF Mono", Menlo, monospace;
+    }
+
+    /* Tables */
+    .table-wrap {
+      overflow-x: auto;
+      margin: 16px 0 24px;
+      border: 1px solid var(--border);
+      border-radius: 12px;
+    }
+
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 0.88rem;
+      background: var(--bg-card);
+    }
+
+    th {
+      text-align: left;
+      padding: 11px 14px;
+      background: var(--bg-secondary);
+      color: var(--text);
+      font-weight: 650;
+      border-bottom: 1px solid var(--border);
+      white-space: nowrap;
+    }
+
+    td {
+      padding: 11px 14px;
+      border-bottom: 1px solid var(--border);
+      color: var(--text-secondary);
+      vertical-align: top;
+    }
+
+    tr:last-child td {
+      border-bottom: none;
+    }
+
+    /* Code Blocks */
+    .code-block {
+      margin: 16px 0 22px;
+      border-radius: 12px;
+      overflow: hidden;
+      border: 1px solid var(--border);
+      background: var(--bg-code);
+      box-shadow: var(--shadow-sm);
+    }
+
+    .code-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 8px 14px;
+      background: var(--bg-code-header);
+      color: #d1d1d6;
+      font-size: 0.78rem;
+      font-family: "SF Mono", Menlo, monospace;
+      border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+    }
+
+    .copy-btn {
+      background: rgba(255, 255, 255, 0.1);
+      color: #f5f5f7;
+      border: 1px solid rgba(255, 255, 255, 0.15);
+      border-radius: 6px;
+      padding: 3px 10px;
+      font-size: 0.74rem;
+      cursor: pointer;
+      transition: background 0.15s;
+    }
+
+    .copy-btn:hover {
+      background: rgba(255, 255, 255, 0.22);
+    }
+
+    .copy-btn.copied {
+      background: #1e8e3e;
+      border-color: #1e8e3e;
+    }
+
+    pre {
+      padding: 16px;
+      overflow-x: auto;
+      font-family: "SF Mono", Menlo, Monaco, Consolas, monospace;
+      font-size: 0.83rem;
+      line-height: 1.6;
+      color: #f5f5f7;
+      tab-size: 2;
+    }
+
+    pre code {
+      background: transparent;
+      border: none;
+      padding: 0;
+      color: inherit;
+      font-size: inherit;
+    }
+
+    /* Repo Cards */
+    .repo-card {
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 20px 22px;
+      margin-bottom: 16px;
+      box-shadow: var(--shadow-sm);
+    }
+
+    .repo-header {
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+      margin-bottom: 8px;
+    }
+
+    .repo-name {
+      font-size: 1.06rem;
+      font-weight: 700;
+      font-family: "SF Mono", Menlo, monospace;
+    }
+
+    .repo-meta {
+      display: flex;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    .repo-points {
+      margin: 10px 0 0 18px;
+      font-size: 0.88rem;
+    }
+
+    /* Checklist */
+    .checklist {
+      list-style: none;
+      margin-left: 0;
+    }
+
+    .checklist li {
+      display: flex;
+      align-items: flex-start;
+      gap: 10px;
+      padding: 10px 14px;
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      margin-bottom: 8px;
+      cursor: pointer;
+    }
+
+    .checklist input[type="checkbox"] {
+      margin-top: 4px;
+      width: 16px;
+      height: 16px;
+      accent-color: var(--accent);
+      cursor: pointer;
+      flex-shrink: 0;
+    }
+
+    .checklist li.done {
+      opacity: 0.65;
+      text-decoration: line-through;
+    }
+
+    /* Diagram Box */
+    .flow-steps {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 12px;
+      margin: 18px 0 24px;
+    }
+
+    .flow-step {
+      background: var(--bg-secondary);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 14px;
+      position: relative;
+    }
+
+    .flow-step-num {
+      font-size: 0.72rem;
+      font-weight: 700;
+      color: var(--accent);
+      text-transform: uppercase;
+      margin-bottom: 4px;
+    }
+
+    .flow-step-title {
+      font-size: 0.92rem;
+      font-weight: 700;
+      margin-bottom: 4px;
+      color: var(--text);
+    }
+
+    .flow-step-desc {
+      font-size: 0.8rem;
+      color: var(--text-secondary);
+    }
+
+    footer {
+      margin-top: 56px;
+      padding-top: 20px;
+      border-top: 1px solid var(--border);
+      color: var(--text-muted);
+      font-size: 0.82rem;
+      display: flex;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 10px;
+    }
+
+    /* Responsive */
+    @media (max-width: 960px) {
+      .menu-toggle { display: inline-flex; }
+      .sidebar {
+        transform: translateX(-100%);
+        transition: transform 0.22s ease;
+        box-shadow: var(--shadow-md);
+      }
+      .sidebar.open { transform: translateX(0); }
+      .main {
+        margin-left: 0;
+        padding: 24px 20px 64px;
+      }
+      .meta-grid, .flow-steps { grid-template-columns: repeat(2, 1fr); }
+      .grid-2, .grid-3 { grid-template-columns: 1fr; }
+    }
+
+    @media print {
+      .topbar, .sidebar, .copy-btn { display: none !important; }
+      .main { margin-left: 0; padding: 0; max-width: 100%; }
+      .code-block, .repo-card, .card { break-inside: avoid; }
+    }
+  </style>
+</head>
+<body>
+
+  <!-- Top Bar -->
+  <header class="topbar">
+    <div class="topbar-left">
+      <button class="btn menu-toggle" onclick="toggleSidebar()" aria-label="目录">☰ 目录</button>
+      <span class="logo-pill">⌘</span>
+      <span>macOS 26 原生应用 AI 协同开发手册</span>
+    </div>
+    <div class="topbar-right">
+      <button class="btn" onclick="toggleTheme()" id="themeBtn">🌙 暗色模式</button>
+      <button class="btn" onclick="window.print()">🖨️ 打印 / 存 PDF</button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <!-- Sidebar TOC -->
+    <nav class="sidebar" id="sidebar">
+      <div class="sidebar-section-title">一、架构与定位</div>
+      <a class="nav-link" href="#sec-overview">1. 黄金技术栈与边界</a>
+      <a class="nav-link nav-sub" href="#sub-stack">Apple Silicon + macOS 26 选型</a>
+      <a class="nav-link nav-sub" href="#sub-project-mode">SwiftPM vs XcodeGen 决策</a>
+
+      <div class="sidebar-section-title">二、AI 协同工程</div>
+      <a class="nav-link" href="#sec-ai-workflow">2. Antigravity / Claude / Codex 协同</a>
+      <a class="nav-link nav-sub" href="#sub-roles">三端分工与闭环机制</a>
+      <a class="nav-link nav-sub" href="#sub-rules">核心规则文件（直接复制）</a>
+      <a class="nav-link nav-sub" href="#sub-build-loop">自动化编译自愈脚本</a>
+
+      <div class="sidebar-section-title">三、工程与构建</div>
+      <a class="nav-link" href="#sec-project-setup">3. 工程搭建与免签名分发</a>
+      <a class="nav-link nav-sub" href="#sub-xcodegen">XcodeGen 完整配置模板</a>
+      <a class="nav-link nav-sub" href="#sub-install">一键编译安装脚本</a>
+
+      <div class="sidebar-section-title">四、系统规范与性能</div>
+      <a class="nav-link" href="#sec-macos26">4. Swift 6 与 Liquid Glass 规范</a>
+      <a class="nav-link" href="#sec-photo-arch">5. 高性能实战：照片整理工具架构</a>
+      <a class="nav-link nav-sub" href="#sub-thumb">缩略图与多级 LRU 缓存</a>
+      <a class="nav-link nav-sub" href="#sub-ai-local">Apple Silicon 端侧 Vision / ML</a>
+      <a class="nav-link nav-sub" href="#sub-safety">本地文件夹 vs PhotoKit & 安全铁律</a>
+
+      <div class="sidebar-section-title">五、参考与落地</div>
+      <a class="nav-link" href="#sec-github">6. GitHub 最佳实践项目精选</a>
+      <a class="nav-link" href="#sec-prompts">7. 高质量 Prompt 模板库</a>
+      <a class="nav-link" href="#sec-checklist">8. 交付前 10 项自检清单</a>
+    </nav>
+
+    <!-- Main Content -->
+    <main class="main">
+
+      <!-- Hero -->
+      <div class="hero">
+        <div class="hero-badges">
+          <span class="badge">macOS 26 Tahoe</span>
+          <span class="badge green">Apple Silicon (ARM64)</span>
+          <span class="badge purple">Swift 6 Strict Concurrency</span>
+          <span class="badge amber">Antigravity · Claude · Codex</span>
+        </div>
+        <h1>macOS 原生应用 AI 协同开发手册</h1>
+        <p>
+          专为个人自用及独立桌面工具打造的工程实战指南。以 <strong>Apple Silicon + macOS 26</strong> 为唯一目标平台，结合 <strong>Antigravity / Claude Code / Codex</strong> 多 Agent 协同闭环与 GitHub 开源标杆，系统规避 AI 写 macOS 应用时的工程损坏、并发报错、内存爆炸与权限深坑。
+        </p>
+        <div class="meta-grid">
+          <div class="meta-item">
+            <div class="meta-label">目标架构</div>
+            <div class="meta-value">纯 ARM64 (Apple Silicon)</div>
+          </div>
+          <div class="meta-item">
+            <div class="meta-label">最低系统</div>
+            <div class="meta-value">macOS 26.0+ (Tahoe)</div>
+          </div>
+          <div class="meta-item">
+            <div class="meta-label">核心范式</div>
+            <div class="meta-value">SwiftUI + @Observable + Actor</div>
+          </div>
+          <div class="meta-item">
+            <div class="meta-label">贯穿案例</div>
+            <div class="meta-value">高性能本地照片整理工具</div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Section 1 -->
+      <section id="sec-overview">
+        <h2><span class="sec-num">1</span>黄金技术栈与架构边界</h2>
+        <p>
+          个人自用、只跑在最新 Apple Silicon 与 macOS 26 上的原生应用，处于 macOS 开发的<strong>甜蜜点</strong>：你可以彻底抛弃 Intel 兼容、老系统 <code>#available</code> 分支、App Store 沙盒审核与公证签名，直接享用 Apple 最现代的硬件与框架红利。
+        </p>
+
+        <h3 id="sub-stack">1.1 Apple Silicon + macOS 26 黄金技术栈</h3>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>层级</th>
+                <th>推荐技术</th>
+                <th>为什么选它（AI 友好度 & 性能）</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><strong>语言与并发</strong></td>
+                <td>Swift 6.x（Strict Concurrency）</td>
+                <td>编译器在构建期直接拦截数据竞争；把报错喂给 AI 即可自动修完线程安全问题。</td>
+              </tr>
+              <tr>
+                <td><strong>界面框架</strong></td>
+                <td>SwiftUI + macOS 26 Liquid Glass</td>
+                <td>声明式语法极适合 AI 生成；<code>NavigationSplitView</code> + <code>.glassEffect()</code> 原生质感拉满。</td>
+              </tr>
+              <tr>
+                <td><strong>状态管理</strong></td>
+                <td><code>@Observable</code> + <code>@MainActor</code></td>
+                <td>彻底替代老旧的 <code>ObservableObject</code> / <code>@Published</code>，减少不必要的视图重绘。</td>
+              </tr>
+              <tr>
+                <td><strong>本地持久化</strong></td>
+                <td>SwiftData 或 GRDB (SQLite)</td>
+                <td>轻量索引与标签用 SwiftData；10 万+ 条目复杂检索与全文搜索优先 GRDB。</td>
+              </tr>
+              <tr>
+                <td><strong>图像与媒体</strong></td>
+                <td><code>ImageIO</code> + <code>CoreImage</code> + <code>AVFoundation</code></td>
+                <td>底层 C/Metal 加速，<code>CGImageSourceCreateThumbnailAtIndex</code> 解码缩略图比 <code>NSImage(contentsOf:)</code> 快 10 倍以上。</td>
+              </tr>
+              <tr>
+                <td><strong>端侧 AI</strong></td>
+                <td><code>Vision</code> + <code>CoreML</code> / MLX</td>
+                <td>直接调用 Apple Silicon 神经网络引擎（ANE），离线零成本做相似图去重、OCR、分类与语义检索。</td>
+              </tr>
+              <tr>
+                <td><strong>AppKit 兜底</strong></td>
+                <td><code>NSOpenPanel</code> / <code>NSWorkspace</code> / <code>NSPasteboard</code></td>
+                <td>文件选择、定位到 Finder、移入废纸篓、全局事件监听等场景，直接桥接 AppKit 更稳。</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h3 id="sub-project-mode">1.2 工程组织模式决策：为什么禁止 AI 直接改 <code>.xcodeproj</code>？</h3>
+        <div class="callout danger">
+          <div class="callout-title">⚠️ AI 开发 macOS 的第一大坑：.pbxproj 损坏</div>
+          <p>Xcode 的 <code>project.pbxproj</code> 包含大量随机 UUID 与层级引用。无论是 Antigravity、Claude 还是 Codex，直接编辑该文件来新增/删除 Swift 文件时，极易产生语法错误导致工程无法打开。<strong>必须采用声明式工程管理。</strong></p>
+        </div>
+
+        <div class="grid-3">
+          <div class="card">
+            <div class="card-title">方案 A：纯 SwiftPM <span class="badge green">最轻</span></div>
+            <p class="card-desc">仅靠 <code>Package.swift</code> 构建可执行 App，零 Xcode 工程文件。新增 <code>.swift</code> 文件即自动纳入编译。</p>
+            <p class="card-desc"><strong>局限：</strong>配置复杂 <code>Info.plist</code>、系统权限弹窗（如 PhotoKit）和 App 图标不如 <code>.app</code> Bundle 顺手。</p>
+          </div>
+          <div class="card" style="border-color: var(--accent);">
+            <div class="card-title">方案 B：XcodeGen <span class="badge">最推荐</span></div>
+            <p class="card-desc">用极简的 <code>project.yml</code> 声明工程结构，将 <code>*.xcodeproj</code> 写入 <code>.gitignore</code>。AI 改完代码只需执行 <code>xcodegen generate</code>。</p>
+            <p class="card-desc"><strong>优势：</strong>100% 兼容 Xcode 完整能力（权限、图标、Asset Catalog、SwiftData），且对 AI 极其友好。</p>
+          </div>
+          <div class="card">
+            <div class="card-title">方案 C：手建 .xcodeproj <span class="badge amber">慎用</span></div>
+            <p class="card-desc">Xcode 16+ 的 <strong>Buildable Folders</strong>（同步文件夹）已大幅降低 <code>.pbxproj</code> 冲突，但修改 Build Settings 仍易踩坑。</p>
+            <p class="card-desc"><strong>适用：</strong>仅在人工手动维护工程配置、AI 只读写现有目录文件时可用。</p>
+          </div>
+        </div>
+      </section>
+
+      <!-- Section 2 -->
+      <section id="sec-ai-workflow">
+        <h2><span class="sec-num">2</span>Antigravity / Claude / Codex 多 Agent 协同流</h2>
+        <p>
+          高质量 AI 开发的关键不是“换一个更强的模型”，而是<strong>建立清晰的角色分工 + 统一的规则约束 + 强制编译验证闭环</strong>。
+        </p>
+
+        <h3 id="sub-roles">2.1 推荐角色分工与四步迭代闭环</h3>
+        <div class="grid-3">
+          <div class="card">
+            <div class="card-title">🚀 Antigravity (agy)</div>
+            <p class="card-desc"><strong>定位：主力构建与全栈执行者</strong></p>
+            <ul style="font-size:0.84rem; margin-left:16px;">
+              <li>初始化项目骨架与 <code>project.yml</code></li>
+              <li>快速实现 SwiftUI 三栏布局与 Liquid Glass 交互</li>
+              <li>在本地直接驱动终端跑 <code>xcodebuild</code> 迭代修复</li>
+            </ul>
+          </div>
+          <div class="card">
+            <div class="card-title">🧠 Claude Code</div>
+            <p class="card-desc"><strong>定位：架构师与深水区攻坚手</strong></p>
+            <ul style="font-size:0.84rem; margin-left:16px;">
+              <li>设计 Actor 并发模型、缓存策略与数据 Schema</li>
+              <li>解决 Swift 6 严格并发报错与复杂内存泄漏</li>
+              <li>大跨度模块重构与长上下文一致性维护</li>
+            </ul>
+          </div>
+          <div class="card">
+            <div class="card-title">🔍 Codex CLI</div>
+            <p class="card-desc"><strong>定位：独立审计员与测试工程师</strong></p>
+            <ul style="font-size:0.84rem; margin-left:16px;">
+              <li>对 Git Diff 做独立 Code Review，揪出边界 Bug</li>
+              <li>编写 Swift Testing（<code>@Test</code>）单元测试</li>
+              <li>审查文件删除、权限边界与性能退化</li>
+            </ul>
+          </div>
+        </div>
+
+        <div class="flow-steps">
+          <div class="flow-step">
+            <div class="flow-step-num">Step 01 · Plan</div>
+            <div class="flow-step-title">先定契约再写码</div>
+            <div class="flow-step-desc">用 Claude/Antigravity 输出模块目录、Protocol 与数据模型，确认后再落盘。</div>
+          </div>
+          <div class="flow-step">
+            <div class="flow-step-num">Step 02 · Build</div>
+            <div class="flow-step-title">小步实现核心引擎</div>
+            <div class="flow-step-desc">先写无 UI 的 Core/Service 层（如扫描、EXIF、缩略图），再包 SwiftUI 外壳。</div>
+          </div>
+          <div class="flow-step">
+            <div class="flow-step-num">Step 03 · Verify</div>
+            <div class="flow-step-title">强制编译与单测</div>
+            <div class="flow-step-desc">AI 每次修改后必须运行 <code>./scripts/build.sh</code>，0 Error + 0 Concurrency Warning 才算完成。</div>
+          </div>
+          <div class="flow-step">
+            <div class="flow-step-num">Step 04 · Review</div>
+            <div class="flow-step-title">跨模型 Diff 审计</div>
+            <div class="flow-step-desc">用 Codex 审查当前 <code>git diff</code>，重点查主线程阻塞、OOM 风险与文件误删。</div>
+          </div>
+        </div>
+
+        <h3 id="sub-rules">2.2 统一 AI 规则文件（AGENTS.md / CLAUDE.md / .antigravity/rules.md）</h3>
+        <p>
+          建议在项目根目录维护一份核心规则文件 <code>AGENTS.md</code>，并用软链接同步给 Claude Code 与 Antigravity（<code>ln -s AGENTS.md CLAUDE.md</code>），确保三个工具遵守完全一致的 macOS 26 工程红线。
+        </p>
+
+        <div class="code-block">
+          <div class="code-header">
+            <span>AGENTS.md（直接复制到项目根目录）</span>
+            <button class="copy-btn" onclick="copyCode(this)">复制</button>
+          </div>
+          <pre><code># macOS 26 Native App Engineering Rules (Apple Silicon Only)
+
+## 1. Platform &amp; Toolchain Constraints
+- Target: macOS 26.0+ (Tahoe), Apple Silicon (arm64) ONLY. Do NOT add Intel (x86_64) or legacy macOS `#available` fallbacks.
+- Language: Swift 6 with `SWIFT_STRICT_CONCURRENCY = complete`.
+- UI Framework: SwiftUI first; bridge to AppKit (`NSOpenPanel`, `NSWorkspace`, `NSEvent`) only when SwiftUI lacks native capability.
+- Sandbox: Disabled for personal local-tool builds (no Security-Scoped Bookmark boilerplate unless explicitly requested).
+
+## 2. Project File Management (CRITICAL)
+- NEVER manually edit `*.xcodeproj/project.pbxproj`.
+- All target/file/setting changes MUST be made in `project.yml` (XcodeGen), followed by running `xcodegen generate`.
+- Keep modules organized by feature (`Features/&lt;FeatureName&gt;/{Views,ViewModels,Models}`) and shared engines in `Core/`.
+
+## 3. Swift 6 Concurrency &amp; State Management
+- Use `@Observable` + `@MainActor` for ViewModels/Stores. NEVER use `ObservableObject`, `@Published`, `@StateObject`, or `@ObservedObject`.
+- NEVER use `DispatchQueue.main.async` or GCD. Use `async/await`, `Task`, `TaskGroup`, and Swift `actor`.
+- All file I/O, image decoding, EXIF parsing, hashing, and Vision/CoreML inference MUST run off the main actor (in dedicated `actor`s or `nonisolated` async functions).
+- Never block `View.body` with synchronous disk I/O or heavy computation; use `.task(id:)`.
+
+## 4. macOS 26 Liquid Glass &amp; SwiftUI Best Practices
+- Use `NavigationSplitView` for 3-column desktop layouts (Sidebar / Content Grid / Inspector).
+- For Liquid Glass controls: apply `.glassEffect(...)` AFTER layout/padding/frame modifiers.
+- Wrap adjacent glass controls in `GlassEffectContainer` to ensure proper blending and performance.
+- Use `LazyVGrid` / `LazyVStack` for large collections; NEVER wrap cells in `AnyView`.
+- Support native macOS keyboard shortcuts (`.keyboardShortcut`), multi-selection, and Drag &amp; Drop.
+
+## 5. Image &amp; Memory Safety (Photo/Media Apps)
+- NEVER load full-resolution images (`NSImage(contentsOf:)`) directly into grid cells.
+- ALWAYS decode thumbnails via `ImageIO` (`CGImageSourceCreateThumbnailAtIndex` with `kCGImageSourceCreateThumbnailFromImageAlways` and `kCGImageSourceThumbnailMaxPixelSize`).
+- Implement bounded LRU caching (`NSCache` with `totalCostLimit`) and cancel off-screen `Task`s cleanly.
+
+## 6. File System Safety (Non-Negotiable)
+- NEVER call `FileManager.default.removeItem` on user photos/files. ALWAYS use `FileManager.default.trashItem(at:resultingItemURL:)`.
+- Batch move/rename/dedupe operations MUST support a Dry-Run preview and structured operation log.
+
+## 7. Mandatory Verification Loop
+- After ANY code change, you MUST run `./scripts/build.sh` (which runs `xcodegen generate` + `xcodebuild`).
+- Do NOT report a task as done if there are compiler errors or Swift 6 concurrency warnings.
+- Write unit tests for pure business logic (EXIF parser, naming rules, dedupe engine) using Apple's `Testing` framework (`@Test`, `#expect`).</code></pre>
+        </div>
+
+        <h3 id="sub-build-loop">2.3 自动化编译与测试闭环脚本</h3>
+        <p>把构建命令封装成标准脚本，让 Antigravity / Claude / Codex 在终端里一键触发，输出精简、定位精准。</p>
+        <div class="code-block">
+          <div class="code-header">
+            <span>scripts/build.sh（赋予执行权限：chmod +x scripts/build.sh）</span>
+            <button class="copy-btn" onclick="copyCode(this)">复制</button>
+          </div>
+          <pre><code>#!/usr/bin/env bash
+set -euo pipefail
+
+SCHEME="PhotoVault"
+PROJECT="PhotoVault.xcodeproj"
+
+echo "▶ [1/3] Generating Xcode project via XcodeGen..."
+xcodegen generate --use-cache
+
+echo "▶ [2/3] Building for Apple Silicon (arm64, macOS 26)..."
+BUILD_CMD=(
+  xcodebuild
+  -project "$PROJECT"
+  -scheme "$SCHEME"
+  -configuration Debug
+  -destination "platform=macOS,arch=arm64"
+  CODE_SIGNING_ALLOWED=NO
+  build
+)
+
+if command -v xcbeautify &gt;/dev/null 2&gt;&amp;1; then
+  "${BUILD_CMD[@]}" | xcbeautify --is-ci
+else
+  "${BUILD_CMD[@]}" | grep -E "(error:|warning:|BUILD SUCCEEDED|BUILD FAILED)" || true
+fi
+
+echo "▶ [3/3] Running Swift Testing unit tests..."
+xcodebuild \
+  -project "$PROJECT" \
+  -scheme "$SCHEME" \
+  -destination "platform=macOS,arch=arm64" \
+  CODE_SIGNING_ALLOWED=NO \
+  test-without-building | tail -n 30</code></pre>
+        </div>
+      </section>
+
+      <!-- Section 3 -->
+      <section id="sec-project-setup">
+        <h2><span class="sec-num">3</span>工程搭建与免签名本地分发</h2>
+
+        <h3>3.1 环境准备（一次性安装）</h3>
+        <div class="code-block">
+          <div class="code-header">
+            <span>Terminal · Homebrew 基础工具链</span>
+            <button class="copy-btn" onclick="copyCode(this)">复制</button>
+          </div>
+          <pre><code># 工程生成 + 构建日志美化 + 代码格式化/静态检查
+brew install xcodegen xcbeautify swiftformat swiftlint
+
+# 确认 Xcode 命令行工具指向最新版
+xcode-select -p
+swift --version</code></pre>
+        </div>
+
+        <h3 id="sub-xcodegen">3.2 推荐目录结构与 <code>project.yml</code> 模板</h3>
+        <div class="code-block">
+          <div class="code-header">
+            <span>推荐目录结构（Feature + Core 分层，最利于 AI 上下文检索）</span>
+            <button class="copy-btn" onclick="copyCode(this)">复制</button>
+          </div>
+          <pre><code>PhotoVault/
+├── AGENTS.md                  # AI 统一开发规则（软链到 CLAUDE.md）
+├── project.yml                # XcodeGen 唯一工程真理源
+├── scripts/
+│   ├── build.sh               # 编译 + 单测自愈脚本
+│   └── install_local.sh       # Release 编译并安装到 /Applications
+├── Sources/
+│   ├── App/
+│   │   ├── PhotoVaultApp.swift
+│   │   └── AppState.swift     # 全局 @MainActor @Observable 状态
+│   ├── Core/
+│   │   ├── Media/             # ImageIO 缩略图、EXIF 解析器
+│   │   ├── Cache/             # VirtualImageLoader &amp; LRUImageCache (actor)
+│   │   ├── FileOps/           # Dry-Run 归档、安全 Trash、Undo 事务
+│   │   └── VisionAI/          # VNFeaturePrint 去重、场景分类、OCR
+│   ├── Features/
+│   │   ├── Sidebar/           # 文件夹树、智能相册
+│   │   ├── PhotoGrid/         # 虚拟滚动网格、多选与快捷键
+│   │   ├── Inspector/         # EXIF 面板、直方图、标签编辑
+│   │   └── Dedupe/            # 相似图分组与一键清理向导
+│   └── Resources/
+│       └── Assets.xcassets
+└── Tests/
+    └── CoreTests/             # Swift Testing 单元测试</code></pre>
+        </div>
+
+        <div class="code-block">
+          <div class="code-header">
+            <span>project.yml（纯 ARM64 · macOS 26 · Swift 6 · 关闭沙盒）</span>
+            <button class="copy-btn" onclick="copyCode(this)">复制</button>
+          </div>
+          <pre><code>name: PhotoVault
+options:
+  bundleIdPrefix: com.local.photovault
+  deploymentTarget:
+    macOS: "26.0"
+  createIntermediateGroups: true
+
+settings:
+  base:
+    SWIFT_VERSION: "6.0"
+    SWIFT_STRICT_CONCURRENCY: complete
+    ARCHS: arm64
+    ONLY_ACTIVE_ARCH: YES
+    MACOSX_DEPLOYMENT_TARGET: "26.0"
+    CODE_SIGN_STYLE: Automatic
+    ENABLE_APP_SANDBOX: NO          # 个人自用关闭沙盒，彻底告别文件权限弹窗
+    ENABLE_HARDENED_RUNTIME: NO
+
+packages:
+  KeyboardShortcuts:
+    url: https://github.com/sindresorhus/KeyboardShortcuts
+    from: 3.1.0
+
+targets:
+  PhotoVault:
+    type: application
+    platform: macOS
+    sources:
+      - path: Sources
+    dependencies:
+      - package: KeyboardShortcuts
+    info:
+      path: Sources/App/Info.plist
+      properties:
+        CFBundleDisplayName: PhotoVault
+        LSMinimumSystemVersion: "26.0"
+        NSPrincipalClass: NSApplication
+        NSHighResolutionCapable: true
+        # 若后续接入系统照片图库，取消下面注释：
+        # NSPhotoLibraryUsageDescription: "用于本地分析和整理您的照片图库"
+
+  PhotoVaultTests:
+    type: bundle.unit-test
+    platform: macOS
+    sources:
+      - path: Tests
+    dependencies:
+      - target: PhotoVault</code></pre>
+        </div>
+
+        <h3 id="sub-install">3.3 零费用一键编译安装到 <code>/Applications</code></h3>
+        <p>个人自用完全不需要购买 $99/年的 Apple Developer 账号，使用本地 Ad-Hoc 签名即可直接双击运行并固定到程序坞（Dock）。</p>
+        <div class="code-block">
+          <div class="code-header">
+            <span>scripts/install_local.sh</span>
+            <button class="copy-btn" onclick="copyCode(this)">复制</button>
+          </div>
+          <pre><code>#!/usr/bin/env bash
+set -euo pipefail
+
+APP_NAME="PhotoVault"
+BUILD_DIR=".build/release-app"
+
+xcodegen generate --use-cache
+
+xcodebuild \
+  -project "${APP_NAME}.xcodeproj" \
+  -scheme "${APP_NAME}" \
+  -configuration Release \
+  -destination "platform=macOS,arch=arm64" \
+  -derivedDataPath "${BUILD_DIR}" \
+  CODE_SIGN_IDENTITY="-" \
+  CODE_SIGNING_REQUIRED=NO \
+  build | xcbeautify || true
+
+APP_PATH="${BUILD_DIR}/Build/Products/Release/${APP_NAME}.app"
+rm -rf "/Applications/${APP_NAME}.app"
+cp -R "${APP_PATH}" "/Applications/${APP_NAME}.app"
+
+# 清除隔离属性并启动
+xattr -cr "/Applications/${APP_NAME}.app"
+echo "✅ 已安装到 /Applications/${APP_NAME}.app"
+open "/Applications/${APP_NAME}.app"</code></pre>
+        </div>
+      </section>
+
+      <!-- Section 4 -->
+      <section id="sec-macos26">
+        <h2><span class="sec-num">4</span>macOS 26 与 Swift 6 核心开发规范</h2>
+
+        <h3>4.1 Swift 6 状态与并发：AI 最容易写旧语法的 4 个地方</h3>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>场景</th>
+                <th>❌ 过时写法（AI 常见习惯）</th>
+                <th>✅ macOS 26 / Swift 6 现代写法</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td>ViewModel 定义</td>
+                <td><code>class VM: ObservableObject { @Published var items = [] }</code></td>
+                <td><code>@MainActor @Observable final class VM { var items: [Item] = [] }</code></td>
+              </tr>
+              <tr>
+                <td>切回主线程</td>
+                <td><code>DispatchQueue.main.async { self.done = true }</code></td>
+                <td>类标记 <code>@MainActor</code>，在 <code>Task</code> 中直接 <code>await</code> 后台 <code>actor</code> 返回值</td>
+              </tr>
+              <tr>
+                <td>后台耗时任务</td>
+                <td><code>DispatchQueue.global().async { ... }</code></td>
+                <td>定义 <code>actor ThumbnailPipeline</code> 或 <code>nonisolated func decode() async</code></td>
+              </tr>
+              <tr>
+                <td>视图触发异步加载</td>
+                <td><code>.onAppear { Task { await load() } }</code>（不自动取消）</td>
+                <td><code>.task(id: item.id) { await load(item) }</code>（离屏自动取消 Task）</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h3>4.2 macOS 26 Liquid Glass（液态玻璃）正确姿势</h3>
+        <div class="callout tip">
+          <div class="callout-title">💡 防幻觉重点：修饰符顺序与容器聚合</div>
+          <ul>
+            <li><strong>修饰符顺序</strong>：<code>.glassEffect()</code> 必须放在 <code>.padding()</code>、<code>.frame()</code> 等布局修饰符<strong>之后</strong>，否则玻璃背景只包裹文字本身。</li>
+            <li><strong>容器聚合</strong>：照片预览页底部的悬浮工具栏（旋转、收藏、删除、查看 EXIF）包含多个玻璃按钮时，必须用 <code>GlassEffectContainer</code> 包裹，才能触发系统原生的液态融合动画并避免过度离屏渲染。</li>
+            <li><strong>克制使用</strong>：Liquid Glass 只用于悬浮控制层（工具栏、HUD、浮层胶囊），<strong>严禁</strong>给照片网格中的几千个缩略图卡片加玻璃材质。</li>
+          </ul>
+        </div>
+
+        <div class="code-block">
+          <div class="code-header">
+            <span>FloatingPhotoToolbar.swift · macOS 26 悬浮玻璃工具栏示例</span>
+            <button class="copy-btn" onclick="copyCode(this)">复制</button>
+          </div>
+          <pre><code>import SwiftUI
+
+struct FloatingPhotoToolbar: View {
+    let onFavorite: () -&gt; Void
+    let onRotate: () -&gt; Void
+    let onTrash: () -&gt; Void
+
+    var body: some View {
+        GlassEffectContainer(spacing: 12) {
+            HStack(spacing: 14) {
+                Button("收藏", systemImage: "heart", action: onFavorite)
+                    .keyboardShortcut("f", modifiers: [])
+                Button("旋转", systemImage: "rotate.right", action: onRotate)
+                    .keyboardShortcut("r", modifiers: .command)
+                Divider().frame(height: 18)
+                Button("移到废纸篓", systemImage: "trash", role: .destructive, action: onTrash)
+                    .keyboardShortcut(.delete, modifiers: .command)
+            }
+            .labelStyle(.iconOnly)
+            .padding(.horizontal, 18)
+            .padding(.vertical, 10)
+            .glassEffect(.regular.interactive(), in: .capsule)
+        }
+    }
+}</code></pre>
+        </div>
+      </section>
+
+      <!-- Section 5 -->
+      <section id="sec-photo-arch">
+        <h2><span class="sec-num">5</span>高性能实战：照片整理工具核心架构</h2>
+        <p>
+          个人照片库动辄 1 万～10 万张 RAW / HEIC / Live Photo。AI 生成的第一版照片工具几乎都会在“打开一个 5000 张照片的文件夹”时卡死或内存飙升到 10GB+。下面这套架构直接解决所有性能与安全瓶颈。
+        </p>
+
+        <h3 id="sub-thumb">5.1 极速缩略图解码 + Actor 多级 LRU 缓存</h3>
+        <div class="code-block">
+          <div class="code-header">
+            <span>Core/Media/ThumbnailEngine.swift · 严禁加载原图到网格</span>
+            <button class="copy-btn" onclick="copyCode(this)">复制</button>
+          </div>
+          <pre><code>import AppKit
+import ImageIO
+
+actor ThumbnailEngine {
+    private let cache: NSCache&lt;NSURL, NSImage&gt; = {
+        let c = NSCache&lt;NSURL, NSImage&gt;()
+        c.countLimit = 800
+        c.totalCostLimit = 300 * 1024 * 1024 // 上限 300MB，防 OOM
+        return c
+    }()
+
+    /// 利用 ImageIO 硬件加速直接从磁盘解码指定像素的缩略图（不解码全图）
+    func thumbnail(for url: URL, maxPixelSize: Int = 400) async -&gt; NSImage? {
+        let key = url as NSURL
+        if let hit = cache.object(forKey: key) {
+            return hit
+        }
+
+        // 检查取消状态，快速滑动时立刻放弃已滚出屏幕的解码任务
+        guard !Task.isCancelled else { return nil }
+
+        let options: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true, // 自动纠正 EXIF 旋转方向
+            kCGImageSourceShouldCacheImmediately: true,
+            kCGImageSourceThumbnailMaxPixelSize: maxPixelSize
+        ]
+
+        guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
+              let cgImage = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
+        else { return nil }
+
+        let image = NSImage(cgImage: cgImage, size: NSSize(width: cgImage.width, height: cgImage.height))
+        let cost = cgImage.bytesPerRow * cgImage.height
+        cache.setObject(image, forKey: key, cost: cost)
+        return image
+    }
+}</code></pre>
+        </div>
+
+        <h3 id="sub-ai-local">5.2 Apple Silicon 端侧 AI 整理能力（零 API 成本、100% 隐私）</h3>
+        <div class="grid-2">
+          <div class="card">
+            <div class="card-title">1. 相似/连拍照片去重 <span class="badge green">Vision 原生</span></div>
+            <p class="card-desc">使用系统内置的 <code>VNGenerateImageFeaturePrintRequest</code> 提取每张图的视觉特征向量，调用 <code>computeDistance</code> 计算欧氏距离（通常距离 &lt; 0.45 即为连拍/高度相似图）。</p>
+            <div class="card-tags">
+              <span class="tag">无需下载模型</span>
+              <span class="tag">ANE 硬件加速</span>
+              <span class="tag">毫秒级计算</span>
+            </div>
+          </div>
+          <div class="card">
+            <div class="card-title">2. 截图/发票/文字检索 <span class="badge green">Vision OCR</span></div>
+            <p class="card-desc">用 <code>VNRecognizeTextRequest</code>（支持中英文混合 <code>zh-Hans</code> + <code>en-US</code>）提取图片内文字存入本地索引，实现“搜发票金额/搜截图关键词”秒找图。</p>
+            <div class="card-tags">
+              <span class="tag">自动识别截图</span>
+              <span class="tag">本地全文检索</span>
+            </div>
+          </div>
+          <div class="card">
+            <div class="card-title">3. 美学评分与模糊筛选 <span class="badge purple">macOS 原生</span></div>
+            <p class="card-desc">结合 <code>CalculateImageAestheticsScoresRequest</code>（macOS 15+ 新 Vision API）自动挑出连拍组里最清晰、构图最好的一张作为推荐保留项。</p>
+            <div class="card-tags">
+              <span class="tag">连拍自动选片</span>
+              <span class="tag">废片识别</span>
+            </div>
+          </div>
+          <div class="card">
+            <div class="card-title">4. 自然语言语义搜图 <span class="badge amber">CoreML</span></div>
+            <p class="card-desc">参考 <code>PixelCurator</code> 集成 <strong>MobileCLIP</strong> CoreML 模型，离线生成图文 Embedding，支持输入“海边日落”“穿红衣服的猫”直接搜本地硬盘照片。</p>
+            <div class="card-tags">
+              <span class="tag">MobileCLIP</span>
+              <span class="tag">完全离线</span>
+            </div>
+          </div>
+        </div>
+
+        <h3 id="sub-safety">5.3 本地文件夹管理 vs 苹果 PhotoKit 选型 &amp; 数据安全铁律</h3>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>维度</th>
+                <th>直接管理本地文件夹（推荐首选）</th>
+                <th>接入系统 PhotoKit（苹果“照片”图库）</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><strong>适用场景</strong></td>
+                <td>相机 SD 卡、外接 SSD、NAS 挂载目录、手动按年月整理的硬盘图库。</td>
+                <td>主力使用 iPhone + iCloud 照片同步，想清理/归类系统“照片”App 里的图。</td>
+              </tr>
+              <tr>
+                <td><strong>开发难度</strong></td>
+                <td><strong>低</strong>：关闭沙盒后直接用 <code>FileManager</code> + <code>ImageIO</code>，逻辑清晰可控。</td>
+                <td><strong>中</strong>：需处理授权弹窗、<code>PHAsset</code> 异步拉取、iCloud 占位图下载状态。</td>
+              </tr>
+              <tr>
+                <td><strong>文件移动/重命名</strong></td>
+                <td>完全自由（按 EXIF 日期/相机型号批量建目录、改名、去重）。</td>
+                <td>不支持改底层文件名，只能通过 <code>PHAssetCollection</code> 建相册或标记删除。</td>
+              </tr>
+              <tr>
+                <td><strong>可逆性与安全</strong></td>
+                <td><strong>必须强制实现 Dry-Run 预览 + <code>trashItem</code>（进废纸篓）+ JSON 撤销日志</strong>。</td>
+                <td>系统自带“最近删除”保留 30 天，且每次批量删除系统会弹二次确认框。</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- Section 6 -->
+      <section id="sec-github">
+        <h2><span class="sec-num">6</span>GitHub 高质量最佳实践项目精选</h2>
+        <p>
+          在让 AI 写代码前，可以先 <code>git clone</code> 以下项目到本地作为“参考教科书”，或者直接把其中关键模块的设计思路喂给 Antigravity / Claude。
+        </p>
+
+        <!-- Repo 1 -->
+        <div class="repo-card">
+          <div class="repo-header">
+            <a class="repo-name" href="https://github.com/SohrabZ/swiftui-macos-app" target="_blank" rel="noopener">SohrabZ/swiftui-macos-app</a>
+            <div class="repo-meta">
+              <span class="badge">macOS 26 模板</span>
+              <span class="badge purple">Liquid Glass</span>
+              <span class="badge green">纯 SwiftPM</span>
+            </div>
+          </div>
+          <p class="card-desc">专为 macOS 26 打造的现代化原生 SwiftUI 应用启动模板，完全抛弃 <code>.xcodeproj</code>，展示原生三栏布局与液态玻璃控件规范。</p>
+          <ul class="repo-points">
+            <li><strong>抄什么</strong>：<code>Sidebars.swift</code>（标准三栏侧边栏）、<code>SettingsModal.swift</code>（原生设置窗口）、<code>HeroCard.swift</code>（<code>.glassEffect()</code> 正确用法）。</li>
+            <li><strong>怎么用</strong>：最适合用来学习轻量工具的 UI 骨架与 macOS 26 视觉规范。</li>
+          </ul>
+        </div>
+
+        <!-- Repo 2 -->
+        <div class="repo-card">
+          <div class="repo-header">
+            <a class="repo-name" href="https://github.com/sho7650/swift-photos" target="_blank" rel="noopener">sho7650/swift-photos</a>
+            <div class="repo-meta">
+              <span class="badge green">10万+ 照片性能标杆</span>
+              <span class="badge purple">Swift 6 Actor</span>
+            </div>
+          </div>
+          <p class="card-desc">面向超大规模本地图库的高性能 macOS 照片浏览工具，严格遵循 Swift 6 并发与 Clean Architecture，5 万张照片加载控制在 10 秒内。</p>
+          <ul class="repo-points">
+            <li><strong>抄什么</strong>：<code>VirtualImageLoader</code>（滑动窗口虚拟加载）、<code>BackgroundPreloader</code>（后台预加载队列）与 <code>LRUImageCache</code>（内存压力感知淘汰）。</li>
+            <li><strong>怎么用</strong>：照片整理工具的<strong>核心性能命脉</strong>，直接把它的缓存与预加载思路写进设计文档喂给 Claude。</li>
+          </ul>
+        </div>
+
+        <!-- Repo 3 -->
+        <div class="repo-card">
+          <div class="repo-header">
+            <a class="repo-name" href="https://github.com/PixelCurator/app" target="_blank" rel="noopener">PixelCurator/app</a>
+            <div class="repo-meta">
+              <span class="badge amber">端侧 MobileCLIP</span>
+              <span class="badge">XcodeGen</span>
+              <span class="badge">PhotoKit</span>
+            </div>
+          </div>
+          <p class="card-desc">利用 Apple Silicon 本地运行 MobileCLIP 实现离线 AI 照片语义归类的 macOS 原生应用，工程管理非常干净。</p>
+          <ul class="repo-points">
+            <li><strong>抄什么</strong>：根目录 <code>project.yml</code>（XcodeGen 实战写法）、<code>PhotoController.swift</code> &amp; <code>AlbumManager.swift</code>（现代 Swift 封装 PhotoKit）。</li>
+            <li><strong>怎么用</strong>：当你的工具准备升级“AI 语义搜图/自动分类”或接入系统相册时，这是最直接的参考模板。</li>
+          </ul>
+        </div>
+
+        <!-- Repo 4 -->
+        <div class="repo-card">
+          <div class="repo-header">
+            <a class="repo-name" href="https://github.com/leonardovida/icey" target="_blank" rel="noopener">leonardovida/icey</a>
+            <div class="repo-meta">
+              <span class="badge">macOS 26 / 27 实战</span>
+              <span class="badge green">自带 AGENTS.md</span>
+              <span class="badge purple">低功耗优化</span>
+            </div>
+          </div>
+          <p class="card-desc">著名开源菜单栏管理工具 Ice 的活跃继任者，完整适配 macOS 26 Tahoe（含 Liquid Glass 设置页）与 macOS 27，且仓库本身采用 AI 协同开发。</p>
+          <ul class="repo-points">
+            <li><strong>抄什么</strong>：仓库自带的 <code>AGENTS.md</code> 协同规范、按需事件监听（消除后台空转 CPU/内存泄漏）以及 macOS 26 系统设置页设计。</li>
+          </ul>
+        </div>
+
+        <!-- Repo 5 -->
+        <div class="repo-card">
+          <div class="repo-header">
+            <a class="repo-name" href="https://github.com/CodeEditApp/CodeEdit" target="_blank" rel="noopener">CodeEditApp/CodeEdit</a>
+            <div class="repo-meta">
+              <span class="badge">23k+ Stars</span>
+              <span class="badge">大型原生架构</span>
+              <span class="badge amber">SwiftUI + AppKit</span>
+            </div>
+          </div>
+          <p class="card-desc">完全用原生 Swift 打造的 macOS 代码编辑器，严格遵循 Apple HIG，是学习中大型 macOS 原生应用目录组织与 SwiftUI/AppKit 混编的最佳教科书。</p>
+          <ul class="repo-points">
+            <li><strong>抄什么</strong>：<strong>Package by Feature</strong> 模块化目录设计、自定义工作区窗口（WelcomeWindow / AboutWindow）以及高频交互处无缝回落 AppKit 的模式。</li>
+          </ul>
+        </div>
+
+        <!-- Repo 6 & 7 -->
+        <div class="grid-2">
+          <div class="repo-card" style="margin-bottom:0;">
+            <div class="repo-header">
+              <a class="repo-name" href="https://github.com/yonaskolb/XcodeGen" target="_blank" rel="noopener">yonaskolb/XcodeGen</a>
+              <span class="badge">工程基建</span>
+            </div>
+            <p class="card-desc">AI 时代 macOS 开发的必备基础设施。通过声明式 YAML 动态生成 <code>.xcodeproj</code>，彻底消除 Git 冲突与 AI 改坏工程文件的问题。</p>
+          </div>
+          <div class="repo-card" style="margin-bottom:0;">
+            <div class="repo-header">
+              <a class="repo-name" href="https://github.com/sindresorhus/KeyboardShortcuts" target="_blank" rel="noopener">sindresorhus/KeyboardShortcuts</a>
+              <span class="badge green">Swift 6 组件</span>
+            </div>
+            <p class="card-desc">macOS 传奇独立开发者 Sindre Sorhus 维护的全局快捷键库（v3.1+ 原生支持 Swift 6 <code>@Observable</code>），几行代码即可给应用加上原生快捷键录制器。</p>
+          </div>
+        </div>
+
+        <!-- Repo 8 -->
+        <div class="repo-card" style="margin-top:16px;">
+          <div class="repo-header">
+            <span class="repo-name">AI Agent 专属 Apple 技能规范库</span>
+            <div class="repo-meta">
+              <span class="badge purple">直接喂给 AI</span>
+            </div>
+          </div>
+          <ul class="repo-points" style="margin-top:4px;">
+            <li><a href="https://github.com/diegosouzapw/awesome-omni-skill/blob/main/skills/development/apple-dev-best-practices/SKILL.md" target="_blank" rel="noopener">apple-dev-best-practices (SKILL.md)</a>：覆盖 Swift 6 严格并发、SwiftData、状态管理与性能优化的 AI 约束清单。</li>
+            <li><a href="https://github.com/openai/plugins/blob/main/plugins/build-ios-apps/skills/swiftui-liquid-glass/SKILL.md" target="_blank" rel="noopener">swiftui-liquid-glass (SKILL.md)</a>：专门防止 AI 写错 macOS 26 / iOS 26 液态玻璃 API 与修饰符顺序的规范文件。</li>
+          </ul>
+        </div>
+      </section>
+
+      <!-- Section 7 -->
+      <section id="sec-prompts">
+        <h2><span class="sec-num">7</span>拿来即用的高质量 Prompt 模板库</h2>
+
+        <h3>模板 1：项目初始化（给 Antigravity）</h3>
+        <div class="code-block">
+          <div class="code-header">
+            <span>Prompt · 初始化骨架与编译闭环</span>
+            <button class="copy-btn" onclick="copyCode(this)">复制</button>
+          </div>
+          <pre><code>请严格阅读根目录的 AGENTS.md。
+现在我们要从零创建一个面向 macOS 26 (Apple Silicon) 的个人照片整理工具 "PhotoVault"：
+1. 根据 AGENTS.md 创建标准目录结构、project.yml（XcodeGen）和 scripts/build.sh。
+2. 先搭建一个可运行的三栏 NavigationSplitView 外壳（左侧文件夹选择、中间 LazyVGrid 占位、右侧 EXIF 信息栏），并在主窗口底部放置一个符合 Liquid Glass 规范的悬浮操作胶囊。
+3. 完成后执行 ./scripts/build.sh 验证 0 error、0 Swift 6 concurrency warning。不要跳过编译验证。</code></pre>
+        </div>
+
+        <h3>模板 2：核心引擎开发（给 Claude Code）</h3>
+        <div class="code-block">
+          <div class="code-header">
+            <span>Prompt · 高性能缩略图与 EXIF 扫描引擎</span>
+            <button class="copy-btn" onclick="copyCode(this)">复制</button>
+          </div>
+          <pre><code>请设计并实现 Core/Media 与 Core/Cache 模块，目标是在 10 秒内流畅浏览 20,000 张本地照片（支持 JPG/HEIC/PNG/RAW）：
+1. PhotoScanner (actor)：异步流式扫描指定目录，并发提取基础文件属性与 EXIF 拍摄时间/相机型号（使用 ImageIO，不要加载像素数据）。
+2. ThumbnailEngine (actor)：使用 CGImageSourceCreateThumbnailAtIndex 解码缩略图，配合有界 NSCache (totalCostLimit = 300MB) 和任务取消机制。
+3. 为 EXIF 解析与按“年/月/日”生成的归档路径规则编写 Swift Testing (@Test) 单元测试。
+4. 运行 ./scripts/build.sh 确保编译和全部测试通过。</code></pre>
+        </div>
+
+        <h3>模板 3：独立安全与性能审计（给 Codex）</h3>
+        <div class="code-block">
+          <div class="code-header">
+            <span>Prompt · Git Diff 深度 Code Review</span>
+            <button class="copy-btn" onclick="copyCode(this)">复制</button>
+          </div>
+          <pre><code>请作为资深 macOS/Swift 6 性能与安全工程师，审查当前 git diff（或最近一次 commit）：
+重点检查以下 5 项，按严重程度列出问题并给出最小修改建议：
+1. 是否存在任何调用 FileManager.removeItem 的不可逆删除风险（必须统一走 trashItem）？
+2. 是否有文件 I/O、ImageIO 解码或循环计算泄漏到了 @MainActor 主线程？
+3. 缩略图缓存是否有界？快速滚动网格时旧的解码 Task 是否正确响应取消？
+4. 是否误用了过时的 ObservableObject / DispatchQueue，或违反 Swift 6 并发安全？
+5. Liquid Glass 修饰符顺序是否正确，是否存在对列表每个 Cell 滥用玻璃特效导致掉帧？</code></pre>
+        </div>
+      </section>
+
+      <!-- Section 8 -->
+      <section id="sec-checklist">
+        <h2><span class="sec-num">8</span>自用上线前 10 项验收清单（可点击勾选）</h2>
+        <p>在把工具装进 <code>/Applications</code> 正式整理珍贵照片前，逐项核对以下 10 条：</p>
+        <ul class="checklist" id="checklist">
+          <li><input type="checkbox"><span><strong>废纸篓兜底</strong>：全局搜索代码确认不存在 <code>removeItem</code>，所有删除均走 <code>FileManager.default.trashItem</code>。</span></li>
+          <li><input type="checkbox"><span><strong>Dry-Run 预览</strong>：批量按日期归档/重命名/去重前，必须先展示“变更前后路径对照表”，人工确认后再执行。</span></li>
+          <li><input type="checkbox"><span><strong>文件名冲突处理</strong>：目标目录已有同名文件（如 <code>IMG_0001.HEIC</code>）时自动追加序号后缀，绝不静默覆盖。</span></li>
+          <li><input type="checkbox"><span><strong>Live Photo 配对保护</strong>：移动或删除 <code>IMG_1234.HEIC</code> 时，同步识别并处理同名伴随视频 <code>IMG_1234.MOV</code>。</span></li>
+          <li><input type="checkbox"><span><strong>万图压力测试</strong>：打开包含 5,000+ 张照片的目录快速拖动滚动条，内存峰值稳定在 500MB～800MB 内且无掉帧。</span></li>
+          <li><input type="checkbox"><span><strong>空转零功耗</strong>：窗口切到后台静置 1 分钟，活动监视器中 CPU 占用率接近 0%。</span></li>
+          <li><input type="checkbox"><span><strong>EXIF 方向与色域</strong>：竖拍照片、iPhone HDR HEIC 与单反 RAW 缩略图方向正确、无明显偏色。</span></li>
+          <li><input type="checkbox"><span><strong>全键盘流</strong>：方向键切换、空格键大图预览（或 QuickLook）、快捷键标星/删除均响应灵敏。</span></li>
+          <li><input type="checkbox"><span><strong>浅色 / 深色模式</strong>：在系统外观切换 Dark/Light Mode 时，文字对比度与 Liquid Glass 悬浮栏清晰可读。</span></li>
+          <li><input type="checkbox"><span><strong>Release 构建验证</strong>：通过 <code>scripts/install_local.sh</code> 打出 Release 包，脱离 Xcode 双击运行无崩溃。</span></li>
+        </ul>
+      </section>
+
+      <footer>
+        <span>macOS 26 原生应用 AI 协同开发手册 · 离线单文件 HTML 版</span>
+        <span>适用工具链：XcodeGen · Swift 6 · Antigravity · Claude Code · Codex</span>
+      </footer>
+    </main>
+  </div>
+
+  <script>
+    // Theme toggle
+    function toggleTheme() {
+      const html = document.documentElement;
+      const btn = document.getElementById('themeBtn');
+      const isDark = html.getAttribute('data-theme') === 'dark';
+      html.setAttribute('data-theme', isDark ? 'light' : 'dark');
+      btn.textContent = isDark ? '🌙 暗色模式' : '☀️ 浅色模式';
+      try { localStorage.setItem('handbook-theme', isDark ? 'light' : 'dark'); } catch (e) {}
+    }
+
+    // Restore theme
+    (function initTheme() {
+      try {
+        const saved = localStorage.getItem('handbook-theme');
+        if (saved === 'dark' || (!saved && window.matchMedia('(prefers-color-scheme: dark)').matches)) {
+          document.documentElement.setAttribute('data-theme', 'dark');
+          document.getElementById('themeBtn').textContent = '☀️ 浅色模式';
+        }
+      } catch (e) {}
+    })();
+
+    // Mobile sidebar toggle
+    function toggleSidebar() {
+      document.getElementById('sidebar').classList.toggle('open');
+    }
+
+    // Close sidebar on nav click (mobile)
+    document.querySelectorAll('.nav-link').forEach(link => {
+      link.addEventListener('click', () => {
+        document.getElementById('sidebar').classList.remove('open');
+      });
+    });
+
+    // Copy code button
+    function copyCode(btn) {
+      const pre = btn.closest('.code-block').querySelector('pre');
+      const text = pre.innerText;
+      navigator.clipboard.writeText(text).then(() => {
+        const old = btn.textContent;
+        btn.textContent = '✓ 已复制';
+        btn.classList.add('copied');
+        setTimeout(() => {
+          btn.textContent = old;
+          btn.classList.remove('copied');
+        }, 1600);
+      });
+    }
+
+    // Interactive checklist
+    document.querySelectorAll('.checklist li').forEach(li => {
+      const cb = li.querySelector('input[type="checkbox"]');
+      li.addEventListener('click', (e) => {
+        if (e.target !== cb) cb.checked = !cb.checked;
+        li.classList.toggle('done', cb.checked);
+      });
+    });
+
+    // Scroll spy for sidebar
+    const sections = document.querySelectorAll('section[id], h3[id]');
+    const navLinks = document.querySelectorAll('.nav-link');
+    const observer = new IntersectionObserver(entries => {
+      entries.forEach(entry => {
+        if (entry.isIntersecting) {
+          const id = entry.target.getAttribute('id');
+          navLinks.forEach(l => {
+            l.classList.toggle('active', l.getAttribute('href') === '#' + id);
+          });
+        }
+      });
+    }, { rootMargin: '-20% 0px -70% 0px' });
+
+    sections.forEach(s => observer.observe(s));
+  </script>
+</body>
+</html>
