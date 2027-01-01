@@ -28,6 +28,8 @@ public struct CleanExecutor: Sendable {
     /// 供测试在关键时刻插入改动
     enum Step: Equatable {
         case checked(ScanItem.ID)
+        /// 全部核对完，马上动手
+        case ready(ScanItem.ID)
         case moving(RelativePath)
         case moved(RelativePath)
         case removing(String)
@@ -119,8 +121,12 @@ public struct CleanExecutor: Sendable {
         // 已经动手就要做完，不受取消影响：新任务不继承取消状态
         let outcome = await Task {
             do {
+                // 做完这一项才放开配置锁：“始终保留”要么赶在前面生效，要么等这一项做完再保存
+                let lock = try AppFolder(existingIn: home).lockConfig()
+                defer { withExtendedLifetime(lock) {} }
                 let targets = try prepare(item, for: action, config)
-                return action == .trash ? trash(targets, moves: moves, config) : delete(targets)
+                onStep(.ready(item.id))
+                return action == .trash ? trash(targets, moves: moves, config) : delete(targets, config)
             } catch {
                 return Outcome(.skipped, Self.describe(error))
             }
@@ -155,8 +161,7 @@ public struct CleanExecutor: Sendable {
 
     private func prepare(_ manifest: TreeManifest, _ config: RuleConfig) throws -> Target {
         let target = Target(manifest: manifest, parent: try openParent(of: manifest))
-        // 停用规则、延长静置时间、多留几个版本，都可能让这一项不该再清；变了就整项跳过
-        guard case .success(config) = environment.config() else { throw Refusal("设置刚刚改过，请重新扫描") }
+        try checkConfig(config)
         let inspector = inspector(config)
         let fresh: TreeManifest
         do {
@@ -172,6 +177,12 @@ public struct CleanExecutor: Sendable {
             throw FileSystemError.permissionDenied(target.parent.path + "/" + target.name)
         }
         return target
+    }
+
+    /// 停用规则、延长静置时间、多留几个版本，都可能让这一项不该再清，所以有任何变化都不动。
+    /// 核对内容要花时间，手动编辑又不会等锁，所以每次动手前一刻都要再问一次
+    private func checkConfig(_ config: RuleConfig) throws {
+        guard case .success(config) = environment.config() else { throw Refusal("设置刚刚改过，请重新扫描") }
     }
 
     private func inspector(_ config: RuleConfig) -> TreeInspector {
@@ -233,10 +244,11 @@ public struct CleanExecutor: Sendable {
                 move: move, node: target.node, path: target.manifest.target, source: EntryPlace(target.parent, target.name), destination: destination,
                 // 移前一个的时候，这一个里面可能又变了，所以轮到谁就把谁整棵再核对一遍
                 confirm: { _ = try prepare(target.manifest, config) },
+                isAllowed: { try checkConfig(config) },
                 // 核对和移动之间还有极短的空隙，移过去之后里面也必须还是清单上的那些
                 verify: {
                     guard target.node.kind == .directory else { return }
-                    guard try inspector(config).contents(of: destination.openDirectory()) == Array(target.manifest.entries.dropFirst()) else {
+                    guard try inspector(config).contents(of: destination.openDirectory(), movedFrom: target.manifest.target) == Array(target.manifest.entries.dropFirst()) else {
                         throw FileSystemError.changed(target.parent.path)
                     }
                 }
@@ -253,6 +265,8 @@ public struct CleanExecutor: Sendable {
         let source: EntryPlace
         let destination: EntryPlace
         let confirm: () throws -> Void
+        /// 动手前一刻的最后检查，要快
+        let isAllowed: () throws -> Void
         let verify: () throws -> Void
     }
 
@@ -262,6 +276,7 @@ public struct CleanExecutor: Sendable {
             for step in steps {
                 try step.confirm()
                 onStep(.moving(step.path))
+                try step.isAllowed()
                 guard try step.source.metadata() == step.node else { throw FileSystemError.changed(step.source.directory.path) }
                 try moveEntry(from: step.source, to: step.destination)
                 done.append(step)
@@ -295,12 +310,13 @@ public struct CleanExecutor: Sendable {
 
     // MARK: 直接删除
 
-    private func delete(_ targets: [Target]) -> Outcome {
+    private func delete(_ targets: [Target], _ config: RuleConfig) -> Outcome {
         var removed = 0, hasChanged = false
         do {
             for target in targets {
-                try confirm(target)
                 var deletion = Deletion(target, onStep: onStep)
+                try confirm(target)
+                try checkConfig(config)
                 defer {
                     removed += deletion.removed
                     hasChanged = hasChanged || deletion.hasChanged
@@ -399,8 +415,7 @@ public struct CleanExecutor: Sendable {
             case .lost: throw Refusal("有内容已经不在废纸篓里了")
             case .unknown: throw Refusal("看不到东西现在在哪，可能没有权限")
             }
-            let moves = entry.moves.filter { $0.whereabouts(in: home) == .trash }
-            guard !moves.isEmpty else { throw Refusal("刚刚发生了变化，请刷新后再看") }
+            let moves = entry.waiting
             let steps = try moves.map(restoration)
             var start = AuditLine(.start, at: environment.now())
             start.item = entry.item.id
@@ -430,7 +445,7 @@ public struct CleanExecutor: Sendable {
         return Relocation(
             move: move, node: node, path: path, source: place, destination: original,
             confirm: { guard try home.handle.openDescendant(folder).node.id == parent.node.id else { throw FileSystemError.changed(parent.path) } },
-            verify: {}
+            isAllowed: {}, verify: {}
         )
     }
 
@@ -471,8 +486,8 @@ public struct CleanExecutor: Sendable {
             guard lock != nil else { throw StartError.alreadyRunning }
             batch = Batch(log: try makeLog?(now) ?? folder.newLog(at: now))
             guard batch.record(plan) else { throw StartError.logUnavailable }
-            // 新日志能用了才清旧的。清不掉不影响清理
-            try? folder.discardOldLogs(now: now)
+            // 新日志能用了才清旧的。清不掉不影响清理；看不出哪些还有用，就都留着
+            if let history = try? CleanHistory.load(from: home) { try? folder.discardOldLogs(now: now, except: history.needed) }
         } catch let error as StartError {
             throw error
         } catch {
@@ -483,6 +498,12 @@ public struct CleanExecutor: Sendable {
     }
 
     public var canCleanForReal: Bool { Self.isReleasedForRealHome || !isRealHome }
+
+    /// 有没有权限使用废纸篓。因为别的原因用不了时，演练会说明
+    public var hasTrashAccess: Bool {
+        do { try EntryPlace.checkTrash(of: home) } catch FileSystemError.permissionDenied { return false } catch {}
+        return true
+    }
 
     /// 当前用户的真实主目录。认不准时当作是
     var isRealHome: Bool {
@@ -505,6 +526,7 @@ public struct CleanExecutor: Sendable {
     private static func describe(_ error: any Error) -> String {
         switch error {
         case let refusal as Refusal: refusal.message
+        case let rejection as TreeInspector.Rejection: rejection.reason.message
         case FileSystemError.changed: "刚刚发生了变化，请重新扫描"
         case FileSystemError.notFound: "已经不在了"
         case FileSystemError.permissionDenied: "没有权限修改"

@@ -3,27 +3,26 @@ import SwiftUI
 
 /// 清理记录，来自审计日志。进了废纸篓的可以放回原处
 struct HistoryView: View {
-    @State private var history: CleanHistory?
-    @State private var problem: String?
-    @State private var restoring: String?
+    @Environment(HistoryModel.self) private var model
 
     var body: some View {
         content
-            .task { await load() }
+            .task { await model.load() }
             .toolbar {
-                Button("刷新", systemImage: "arrow.clockwise") { Task { await load() } }
+                Button("刷新", systemImage: "arrow.clockwise") { Task { await model.load() } }
+                    .disabled(model.isRestoring)
             }
-            .alert("放回原处", isPresented: Binding(get: { problem != nil }, set: { if !$0 { problem = nil } })) {
-                Button("好") { problem = nil }
+            .alert("放回原处", isPresented: Binding(get: { model.problem != nil }, set: { if !$0 { model.dismissProblem() } })) {
+                Button("好") { model.dismissProblem() }
             } message: {
-                Text(problem ?? "")
+                Text(model.problem ?? "")
             }
     }
 
     @ViewBuilder private var content: some View {
-        if let history {
+        if let history = model.history {
             if history.batches.isEmpty && history.damaged.isEmpty {
-                ContentUnavailableView("还没有清理过", systemImage: "clock.arrow.circlepath", description: Text("每次清理都会在这里留下记录，保留 90 天。"))
+                ContentUnavailableView("还没有清理过", systemImage: "clock.arrow.circlepath", description: Text("每次清理都会在这里留下记录，保留 90 天；还能放回的会一直留着。"))
             } else {
                 List {
                     ForEach(history.batches) { batch in
@@ -37,6 +36,14 @@ struct HistoryView: View {
                         Section("读不懂的记录") {
                             ForEach(history.damaged, id: \.self) { Text($0).foregroundStyle(.secondary) }
                         }
+                    }
+                }
+                .safeAreaInset(edge: .top, spacing: 0) {
+                    if model.needsTrashAccess {
+                        TrashAccessHint()
+                            .padding(.horizontal, 20)
+                            .padding(.vertical, 10)
+                            .background(.bar)
                     }
                 }
             }
@@ -62,14 +69,12 @@ struct HistoryView: View {
 
     private func row(_ entry: CleanHistory.Entry) -> some View {
         HStack(alignment: .firstTextBaseline) {
-            let symbol = entry.outcome?.symbol ?? ("questionmark.circle.fill", Color.orange)
-            Image(systemName: symbol.0)
-                .foregroundStyle(symbol.1)
+            let symbol = entry.isRestored ? CleanOutcome.restored.symbol : entry.outcome?.symbol ?? (name: "questionmark.circle.fill", color: Color.orange)
+            Image(systemName: symbol.name)
+                .foregroundStyle(symbol.color)
             VStack(alignment: .leading, spacing: 2) {
                 ItemSummary(item: entry.item)
-                Text([entry.isRestored ? "已放回原处" : entry.outcome?.title, entry.message].compactMap(\.self).joined(separator: "："))
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                OutcomeText(outcome: entry.isRestored ? .restored : entry.outcome, message: entry.message, removedFiles: entry.removedFiles)
                 if let note = note(entry) {
                     Text(note)
                         .font(.caption)
@@ -77,46 +82,43 @@ struct HistoryView: View {
                         .textSelection(.enabled)
                 }
             }
-            if entry.canRestore {
-                Button("放回原处") { Task { await restore(entry) } }
-                    .disabled(restoring != nil)
+            if model.restoring == entry.id {
+                ProgressView()
+                    .controlSize(.small)
+            } else if entry.canRestore {
+                Button("放回原处") { model.putBack(entry) }
+                    .disabled(model.isRestoring)
             }
         }
     }
 
     private func note(_ entry: CleanHistory.Entry) -> String? {
         switch entry.recovery {
-        case .possible: "在废纸篓里叫：" + entry.moves.map(\.trashName).joined(separator: "、")
-        case .lost: "有内容已经不在废纸篓里，不能放回"
-        case .unknown: "看不到东西现在在哪，可能没有权限"
+        case .possible:
+            (entry.waiting.count < entry.moves.count ? "一部分已经在原处，其余的在废纸篓里叫：" : "在废纸篓里叫：") + entry.waiting.map(\.trashName).joined(separator: "、")
+        case .lost: "废纸篓清空过，或者有内容已经不在里面，不能放回"
+        case .unknown: "看不到东西现在在哪，可能没有“完全磁盘访问权限”"
         case .nothing, .done: nil
         }
     }
+}
 
-    private func load() async {
-        history = await Self.read()
-        if history == nil { history = CleanHistory.empty; problem = "清理记录读不出来。" }
-    }
+/// 没有权限用废纸篓时告诉用户怎么做
+struct TrashAccessHint: View {
+    private static let settings = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles")!
 
-    @concurrent
-    private nonisolated static func read() async -> CleanHistory? {
-        try? CleanHistory.load(from: AppEnvironment.make().home)
-    }
-
-    private func restore(_ entry: CleanHistory.Entry) async {
-        restoring = entry.id
-        defer { restoring = nil }
-        do {
-            let report = try await CleanExecutor(environment: AppEnvironment.make()).restore(entry)
-            let logNote = report.logFailed ? "清理记录写不进去，这次的结果没有记下来。" : nil
-            switch report.items[0].outcome {
-            case .restored: problem = logNote.map { "已经放回原处，不用再放一次。" + $0 }
-            case .partial: problem = "只放回了一部分：" + (report.items[0].message ?? "") + "。" + (logNote ?? "")
-            case let outcome: problem = "没有放回：" + (report.items[0].message ?? outcome.title) + "。" + (logNote ?? "")
+    var body: some View {
+        HStack(alignment: .firstTextBaseline) {
+            Image(systemName: "lock.trianglebadge.exclamationmark.fill")
+                .foregroundStyle(.orange)
+            VStack(alignment: .leading, spacing: 2) {
+                Text("iCleaner 还没有权限使用废纸篓")
+                Text("在“系统设置 → 隐私与安全性 → 完全磁盘访问权限”里启用 iCleaner，再退出并重新打开 App。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
             }
-        } catch {
-            problem = CleanModel.message(for: error)
+            Spacer()
+            Link("打开系统设置", destination: Self.settings)
         }
-        await load()
     }
 }

@@ -148,9 +148,12 @@ public struct CleanHistory: Sendable {
         /// 为 nil 表示动手之后没来得及写结果
         public internal(set) var outcome: CleanOutcome?
         public internal(set) var message: String?
+        /// 动手时整组的身份。只完成了一部分时也是整组，不是只有移走的那些
         public internal(set) var moves: [AuditLine.Move] = []
         public internal(set) var removedFiles = 0
         public internal(set) var recovery = Recovery.nothing
+        /// 读取记录时还在废纸篓里的那些
+        public internal(set) var waiting: [AuditLine.Move] = []
 
         public var id: String { Self.id(batch: batch, item: item.id) }
         static func id(batch: String, item: String) -> String { batch + "/" + item }
@@ -176,6 +179,9 @@ public struct CleanHistory: Sendable {
 
     public static let empty = CleanHistory(batches: [], damaged: [])
 
+    /// 还能放回、或者现在看不清的那些日志
+    var needed: Set<String> { Set(batches.filter { $0.entries.contains { [.possible, .unknown].contains($0.recovery) } }.map(\.id)) }
+
     func entry(_ id: String) -> Entry? { batches.lazy.flatMap(\.entries).first { $0.id == id } }
 
     public static func load(from home: HomeDirectory) throws -> CleanHistory {
@@ -186,8 +192,23 @@ public struct CleanHistory: Sendable {
             if let batch = (try? log.read()).flatMap({ batch(log.name, $0) }) { batches.append(batch) } else { damaged.append(log.name) }
         }
 
+        // 放回的记录要和它说的那次清理逐项对得上，否则不认。那次清理的日志已经过期时，只当作历史
+        let cleaned = Dictionary(uniqueKeysWithValues: batches.map { ($0.id, $0) })
+        batches.removeAll { batch in
+            guard batch.kind == .restore, let source = batch.source, let original = cleaned[source] else { return false }
+            let entry = batch.entries[0]
+            let isConsistent = original.kind == .clean && original.entries.contains { $0.item == entry.item && entry.moves.allSatisfy($0.moves.contains) }
+            if !isConsistent { damaged.append(batch.id) }
+            return !isConsistent
+        }
+
         // 只有清理记录能放回；放回的记录用来判断那次清理后来怎么样了
         var restored: Set<String> = [], attempted: Set<String> = []
+        // 同一个东西放回之后可能又被清理，这时由后来那条记录负责
+        var cleanings: [FileID: Int] = [:]
+        for batch in batches where batch.kind == .clean {
+            for id in Set(batch.entries.flatMap(\.moves).map(\.id)) { cleanings[id, default: 0] += 1 }
+        }
         for batch in batches where batch.kind == .restore {
             for entry in batch.entries {
                 let source = Entry.id(batch: batch.source ?? "", item: entry.item.id)
@@ -200,7 +221,10 @@ public struct CleanHistory: Sendable {
                 let entry = batches[batch].entries[index]
                 let places = entry.moves.map { $0.whereabouts(in: home) }
                 if batches[batch].kind == .clean, !places.isEmpty {
-                    batches[batch].entries[index].recovery = if restored.contains(entry.id) { .done }
+                    batches[batch].entries[index].waiting = zip(entry.moves, places).filter { $0.1 == .trash }.map(\.0)
+                    // 当时放回过，不代表现在还在原处：又出现在废纸篓、也没有别的记录负责时，仍以现状为准
+                    let isSettled = restored.contains(entry.id) && (!places.contains(.trash) || entry.moves.contains { cleanings[$0.id, default: 0] > 1 })
+                    batches[batch].entries[index].recovery = if isSettled { .done }
                         else if places.contains(.unknown) { .unknown }
                         else if places.contains(.gone) { .lost }
                         else if places.contains(.trash) { .possible }
@@ -289,6 +313,9 @@ public struct CleanHistory: Sendable {
                 batch.entries[index].outcome = outcome
                 batch.entries[index].message = line.message
                 batch.entries[index].removedFiles = line.removedFiles ?? 0
+                // 结果行可能只写了没退回的那几个，整组的身份以开始时为准
+                if [.failed, .skipped].contains(outcome) { batch.entries[index].moves = [] }
+                continue
             case .plan, .finish: return nil
             }
             batch.entries[index].moves = moves

@@ -7,6 +7,7 @@ struct ICleanerApp: App {
     @State private var disk = DiskStatus()
     @State private var scan = ScanModel()
     @State private var clean = CleanModel.shared
+    @State private var history = HistoryModel.shared
 
     var body: some Scene {
         Window("iCleaner", id: MainView.windowID) {
@@ -14,6 +15,7 @@ struct ICleanerApp: App {
                 .environment(disk)
                 .environment(scan)
                 .environment(clean)
+                .environment(history)
         }
         .defaultSize(width: 860, height: 560)
 
@@ -35,11 +37,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         false
     }
 
-    /// 正在清理时，做完当前这一项再退出
+    /// 正在清理或放回时，做完当前这一项再退出
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        guard CleanModel.shared.isCleaning else { return .terminateNow }
+        guard CleanModel.shared.isCleaning || HistoryModel.shared.isRestoring else { return .terminateNow }
         Task {
             await CleanModel.shared.finishCurrentWork()
+            await HistoryModel.shared.finishCurrentWork()
             sender.reply(toApplicationShouldTerminate: true)
         }
         return .terminateLater

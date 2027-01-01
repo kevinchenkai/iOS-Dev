@@ -24,6 +24,9 @@ final class CleanModel {
     /// 用户改动过的勾选；没改过的按分档的默认值
     private var choices: [ScanItem.ID: Bool] = [:]
     private var task: Task<Void, Never>?
+    /// 进度消息各自独立送达，可能乱序，也可能来自上一批；只接受这一批里更靠后的
+    private var runID = 0
+    private var lastStep = -1
 
     var isPresented: Bool {
         if case .idle = phase { false } else { true }
@@ -52,7 +55,7 @@ final class CleanModel {
         self.items = items
         phase = .rehearsing("")
         start { model in
-            let report = try await Self.run(items, mode: .rehearsal) { model.showProgress($0, $1, of: items.count) }
+            let report = try await Self.run(items, mode: .rehearsal) { [id = model.runID] in model.showProgress($0, $1, of: items.count, run: id) }
             model.phase = report.wasCancelled ? .idle : .confirming(report)
         }
     }
@@ -67,7 +70,7 @@ final class CleanModel {
         guard !items.isEmpty else { return }
         phase = .cleaning("")
         start { model in
-            let report = try await Self.run(items, mode: .real) { model.showProgress($0, $1, of: items.count) }
+            let report = try await Self.run(items, mode: .real) { [id = model.runID] in model.showProgress($0, $1, of: items.count, run: id) }
             model.choices = [:]
             model.phase = .done(report)
         }
@@ -93,6 +96,8 @@ final class CleanModel {
 
     private func start(_ work: @escaping @MainActor (CleanModel) async throws -> Void) {
         isStopping = false
+        runID += 1
+        lastStep = -1
         task = Task {
             do { try await work(self) } catch { phase = .failed(Self.message(for: error)) }
             task = nil
@@ -100,7 +105,9 @@ final class CleanModel {
         }
     }
 
-    private func showProgress(_ index: Int, _ item: ScanItem, of count: Int) {
+    private func showProgress(_ index: Int, _ item: ScanItem, of count: Int, run: Int) {
+        guard run == runID, index > lastStep else { return }
+        lastStep = index
         let text = "\(item.name)（\(index + 1)/\(count)）"
         switch phase {
         case .rehearsing: phase = .rehearsing(text)
@@ -130,6 +137,9 @@ final class CleanModel {
 /// App 里所有读取和清理共用的环境
 enum AppEnvironment {
     static func make() throws -> CleanScanner.Environment { try .live() }
+
+    /// 没有“完全磁盘访问权限”时用不了废纸篓
+    static func hasTrashAccess() -> Bool { (try? CleanExecutor(environment: make()).hasTrashAccess) ?? true }
 
     /// 评审通过之前，真实主目录只能演练
     static let canCleanForReal = (try? CleanExecutor(environment: make()).canCleanForReal) ?? false

@@ -41,12 +41,12 @@ struct AppFolder {
     }
 
     /// 只清确实是自己写的、而且确实过期的：文件名、内容里的时间和文件最近的变动都要超过期限。
-    /// 读不懂的留着，在清理记录里会列出来
-    func discardOldLogs(now: Date) throws {
+    /// 读不懂的留着，在清理记录里会列出来。`needed` 是还能放回的，过期了也留着：没有它就找不到原来的位置
+    func discardOldLogs(now: Date, except needed: Set<String>) throws {
         func isOld(_ date: Date) -> Bool { now.timeIntervalSince(date) > Self.logDays * 24 * 3600 }
         let logs = try folder.openChild("logs")
         for name in try logs.entryNames() {
-            guard let date = Self.date(ofLog: name), isOld(date),
+            guard !needed.contains(name), let date = Self.date(ofLog: name), isOld(date),
                   let node = try? logs.metadata(name), node.kind == .file, isOld(node.latestChange.date),
                   let data = try? logs.readFile(name, limit: Self.logSizeLimit), CleanHistory.isLog(name, data),
                   try logs.metadata(name) == node else { continue }
@@ -68,10 +68,16 @@ struct AppFolder {
 
     // MARK: 始终保留
 
+    /// 改配置的和正在清理的共用这把锁：保存成功的设置，对之后才动手的每一项都有效
+    func lockConfig() throws -> ExclusiveLock {
+        guard let lock = try folder.lockFile("config.lock", waits: true) else { throw FileSystemError.failed(folder.path, code: EWOULDBLOCK) }
+        return lock
+    }
+
     /// 在配置里增加或去掉保留路径，其他设置原样不动。现有配置无效时不改，以免盖掉用户写的内容。
     func changeKeepPaths(adding added: [RelativePath] = [], removing removed: [RelativePath] = []) throws {
         // 从读到写都拿着锁，同时来的另一次修改等这次写完再读，不会互相盖掉
-        let lock = try folder.lockFile("config.lock", waits: true)
+        let lock = try lockConfig()
         defer { withExtendedLifetime(lock) {} }
         let before = try configNode()
 

@@ -5,6 +5,7 @@ import SwiftUI
 struct ConfirmSheet: View {
     @Environment(CleanModel.self) private var model
     @Environment(ScanModel.self) private var scan
+    @Environment(DiskStatus.self) private var disk
     /// 在这里取消勾选的
     @State private var excluded: Set<String> = []
 
@@ -57,6 +58,9 @@ struct ConfirmSheet: View {
                 Text("已经演练过一遍，没有改动任何文件。点下面的按钮才会动手，动手前每一项还会再核对一次。")
                     .foregroundStyle(.secondary)
             }
+            if report.items.contains(where: { $0.outcome == .skipped && $0.item.action == .trash }), !AppEnvironment.hasTrashAccess() {
+                TrashAccessHint()
+            }
             section("直接删除，无法撤销", symbol: "xmark.bin.fill", color: .red, passed(report).filter { $0.item.action == .delete })
             section("移入废纸篓，可以放回", symbol: "trash.fill", color: .green, passed(report).filter { $0.item.action == .trash })
             let skipped = report.items.filter { $0.outcome != .wouldClean }
@@ -81,9 +85,14 @@ struct ConfirmSheet: View {
                     .toggleStyle(.checkbox)
                 }
             } header: {
-                Label(title, systemImage: symbol)
-                    .font(.headline)
-                    .foregroundStyle(color)
+                HStack {
+                    Label(title, systemImage: symbol)
+                        .foregroundStyle(color)
+                    Spacer()
+                    Text("已勾选 \(items.filter { !excluded.contains($0.id) }.reduce(0) { $0 + $1.item.reclaimableBytes }.formattedSize)")
+                        .monospacedDigit()
+                }
+                .font(.headline)
             }
         }
     }
@@ -93,6 +102,7 @@ struct ConfirmSheet: View {
             let count = approved(report, action).count
             return count > 0 ? "\(verb) \(count) 项" : nil
         }
+        if passed(report).isEmpty { return "没有可以清理的" }
         return parts.isEmpty ? "没有勾选" : parts.joined(separator: "，")
     }
 
@@ -117,13 +127,18 @@ struct ConfirmSheet: View {
                     .buttonStyle(.borderedProminent)
                     .tint(approved(report, .delete).isEmpty ? .accentColor : .red)
                     .disabled(approved(report).isEmpty || !AppEnvironment.canCleanForReal)
-            case .done, .failed, .idle:
+            case .done:
                 Spacer()
                 Button("完成") {
                     model.close()
+                    disk.refresh()
                     scan.start()
                 }
                 .keyboardShortcut(.defaultAction)
+            case .failed, .idle:
+                Spacer()
+                Button("关闭") { model.close() }
+                    .keyboardShortcut(.defaultAction)
             }
         }
     }
@@ -131,6 +146,12 @@ struct ConfirmSheet: View {
 
 struct ItemSummary: View {
     let item: AuditLine.Item
+
+    /// 两个数字口径不同，显示出来有差别时都写
+    private var size: String {
+        let allocated = item.allocatedBytes.formattedSize, reclaimable = item.reclaimableBytes.formattedSize
+        return "占用 \(allocated)" + (reclaimable == allocated ? "" : "，预计释放 \(reclaimable)")
+    }
 
     var body: some View {
         HStack(alignment: .firstTextBaseline) {
@@ -148,10 +169,26 @@ struct ItemSummary: View {
                 }
             }
             Spacer()
-            Text("占用 \(item.allocatedBytes.formattedSize)")
+            Text(size)
                 .monospacedDigit()
                 .foregroundStyle(.secondary)
         }
+    }
+}
+
+/// 结果说明。出错时里面可能有要核对的位置，所以能选中复制
+struct OutcomeText: View {
+    let outcome: CleanOutcome?
+    let message: String?
+    let removedFiles: Int
+
+    var body: some View {
+        // 全部删完时文件数没有用处，只删了一部分时才要知道
+        let count = outcome == .partial && removedFiles > 0 ? "已删除 \(removedFiles) 个文件" : nil
+        Text([outcome?.title, count, message].compactMap(\.self).joined(separator: "："))
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            .textSelection(.enabled)
     }
 }
 
@@ -164,9 +201,7 @@ struct OutcomeRow: View {
                 .foregroundStyle(item.outcome.symbol.color)
             VStack(alignment: .leading, spacing: 2) {
                 ItemSummary(item: item.item)
-                Text([item.outcome.title, item.message].compactMap(\.self).joined(separator: "："))
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                OutcomeText(outcome: item.outcome, message: item.message, removedFiles: item.removedFiles)
             }
         }
     }
@@ -175,13 +210,20 @@ struct OutcomeRow: View {
 private struct ResultList: View {
     let report: CleanReport
 
+    private var title: (text: String, color: Color) {
+        let outcomes = Set(report.items.map(\.outcome))
+        if outcomes.contains(.partial) { return ("有些项只完成了一部分，请看明细", .orange) }
+        if outcomes.contains(.failed) { return ("有些项没有成功，请看明细", .orange) }
+        return (outcomes.isSubset(of: [.deleted, .trashed]) ? "全部完成" : "已结束，有些项没有处理", .primary)
+    }
+
     var body: some View {
         List {
             Section {
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(report.items.allSatisfy { [.deleted, .trashed].contains($0.outcome) } ? "全部完成" : "已结束，有些项没有处理")
+                    Text(title.text)
                         .font(.title3.weight(.semibold))
-                        .foregroundStyle(.primary)
+                        .foregroundStyle(title.color)
                     if report.wasCancelled { Text("你中途停止了，后面的没有处理。") }
                     if report.logFailed {
                         Label("清理记录写不进去，后面的没有处理。", systemImage: "exclamationmark.triangle.fill")

@@ -49,20 +49,33 @@ final class ScanModel {
 
     /// 始终保留或取消保留，写进配置后重新扫描
     private(set) var keepProblem: String?
+    private var saving: Task<Void, Never>?
 
+    /// 连着点几项时依次保存，每次都用最新的设置重新扫描
     func setKept(_ item: ScanItem, _ isKept: Bool) {
-        do {
-            let home = try AppEnvironment.make().home
-            if isKept { try RuleConfig.keep(item.paths, in: home) } else { try RuleConfig.stopKeeping(item.paths, in: home) }
-            start()
-        } catch {
-            keepProblem = switch error {
-            case RuleConfig.Invalid.tooLarge: "保留的路径太多，配置文件放不下了，没有修改。"
-            case is RuleConfig.Invalid: "现有的配置文件有问题，没有修改。"
-            case FileSystemError.changed: "配置文件刚被别的程序改过，没有修改。请再试一次。"
-            default: "配置文件写不进去。"
+        let previous = saving
+        saving = Task {
+            await previous?.value
+            do {
+                try await Self.save(item.paths, isKept: isKept)
+                task?.cancel()
+                await task?.value
+                start()
+            } catch {
+                keepProblem = switch error {
+                case RuleConfig.Invalid.tooLarge: "保留的路径太多，配置文件放不下了，没有修改。"
+                case is RuleConfig.Invalid: "现有的配置文件有问题，没有修改。"
+                case FileSystemError.changed: "配置文件刚被别的程序改过，没有修改。请再试一次。"
+                default: "配置文件写不进去。"
+                }
             }
         }
+    }
+
+    @concurrent
+    private nonisolated static func save(_ paths: [RelativePath], isKept: Bool) async throws {
+        let home = try AppEnvironment.make().home
+        if isKept { try RuleConfig.keep(paths, in: home) } else { try RuleConfig.stopKeeping(paths, in: home) }
     }
 
     func dismissKeepProblem() { keepProblem = nil }

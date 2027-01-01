@@ -164,14 +164,17 @@ extension DirectoryHandle {
 
     /// 锁在别人手里时，`waits` 为真就一直等，否则返回 nil
     func lockFile(_ name: String, waits: Bool) throws -> ExclusiveLock? {
-        let path = try check(name)
-        var fd: Int32
-        repeat {
-            fd = openat(descriptor, name, O_RDWR | O_CREAT | O_NOFOLLOW | O_CLOEXEC | O_EXLOCK | (waits ? 0 : O_NONBLOCK), 0o600)
-        } while fd < 0 && errno == EINTR
-        if fd < 0, errno == EWOULDBLOCK { return nil }
-        guard fd >= 0 else { throw FileSystemError.current(path) }
-        return ExclusiveLock(descriptor: fd)
+        let path = try check(name), flags = O_RDWR | O_NOFOLLOW | O_CLOEXEC | O_EXLOCK | (waits ? 0 : O_NONBLOCK)
+        // 几个并发同时用 O_CREAT 新建同一个文件时，系统会偶发报“不存在”。
+        // 所以先打开现成的，没有才独占新建；被别人抢先建好了就回头再打开。次数有限，目录真没了也会停
+        for _ in 0..<100 {
+            var fd = openat(descriptor, name, flags)
+            if fd < 0, errno == ENOENT { fd = openat(descriptor, name, flags | O_CREAT | O_EXCL, 0o600) }
+            if fd >= 0 { return ExclusiveLock(descriptor: fd) }
+            if errno == EWOULDBLOCK { return nil }
+            guard [EINTR, EEXIST, ENOENT].contains(errno) else { break }
+        }
+        throw FileSystemError.current(path)
     }
 
     func discardFile(_ name: String) throws {

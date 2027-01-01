@@ -298,6 +298,7 @@ import Testing
             #expect(report.items.map(\.outcome) == [.skipped])
             #expect(report.items[0].message?.contains("废纸篓") == true)
         }
+        #expect(executor().hasTrashAccess == (problem != "readonly"))
         #expect(fake.contents().filter { !$0.key.contains("iCleaner") } == before)
     }
 
@@ -362,7 +363,7 @@ import Testing
         #expect(exists("aside") && !exists("\(Self.versions)/2.1.1") && exists("\(Self.versions)/bundles/2.1.1@abc/bin/claude"))
         // 记录里留着对不上的那个，不能一键放回
         let entry = try #require(try CleanHistory.load(from: fake.home).batches.first?.entries.first)
-        #expect(entry.outcome == .partial && entry.recovery == .lost && entry.moves.count == 1)
+        #expect(entry.outcome == .partial && entry.recovery == .lost && entry.moves.count == 2)
     }
 
     /// 复核之后、动手之前收紧了设置
@@ -378,6 +379,56 @@ import Testing
         #expect(report.items.map(\.outcome) == [.skipped])
         #expect(report.items[0].message == "设置刚刚改过，请重新扫描")
         #expect(fake.contents().filter { !$0.key.contains("iCleaner") } == before)
+    }
+
+    /// 整棵核对要花时间，手动编辑又不会等锁：全部核对完、动手前一刻改的设置也要算数
+    @Test(arguments: ["npm-cacache", "claude-cli-versions"]) func configChangeAfterLastCheckStopsTheItem(_ rule: String) async throws {
+        try npmCache()
+        try claudeVersions()
+        let items = try await ready(rule)
+        let before = fake.contents(), once = Once(), fake = fake
+        let report = try await executor { step in
+            let isLastMoment = switch step {
+            case .ready: rule == "npm-cacache"
+            case .moving: true
+            default: false
+            }
+            if isLastMoment { once { try fake.config(#"{"version":1,"disabledRules":["\#(rule)"]}"#) } }
+        }.run(items, mode: .real)
+        #expect(report.items.map(\.outcome) == [.failed])
+        #expect(report.items[0].message == "设置刚刚改过，请重新扫描")
+        #expect(fake.contents().filter { !$0.key.contains("iCleaner") } == before)
+    }
+
+    /// 核对期间点“始终保留”：等这一项做完才保存成功，不会先报成功、随后又被删掉
+    @Test func keepingWaitsForTheItemInProgress() async throws {
+        try npmCache()
+        let items = try await ready("npm-cacache")
+        let home = fake.home, events = Events(), finished = DispatchSemaphore(value: 0)
+        let report = try await executor { step in
+            switch step {
+            case .ready:
+                Thread.detachNewThread {
+                    do { try RuleConfig.keep(items[0].paths, in: home); events.add("kept") } catch { Issue.record(error) }
+                    finished.signal()
+                }
+                // 没有锁的话，这点时间足够它保存完
+                usleep(100_000)
+            case .removing(""): events.add("last removal")
+            default: break
+            }
+        }.run(items, mode: .real)
+        await withCheckedContinuation { done in DispatchQueue.global().async { finished.wait(); done.resume() } }
+        #expect(report.items.map(\.outcome) == [.deleted])
+        #expect(events.all == ["last removal", "kept"])
+        #expect(try RuleConfig.load(from: home).get().keepPaths == items[0].paths)
+    }
+
+    private final class Events: @unchecked Sendable {
+        private let lock = NSLock()
+        private var names: [String] = []
+        var all: [String] { lock.withLock { names } }
+        func add(_ name: String) { lock.withLock { names.append(name) } }
     }
 
     /// 移第一个时才改的设置：第二个不再移，第一个退回
@@ -603,11 +654,110 @@ import Testing
 
         let entries = try CleanHistory.load(from: fake.home).batches.flatMap(\.entries)
         #expect(entries.filter(\.canRestore).map(\.id) == [entry.id])
+        #expect(entries.first(where: \.canRestore)?.waiting.map(\.path) == ["~/" + Self.bundle])
         #expect(try await executor.restore(entry).items[0].outcome == .restored)
         #expect(exists(Self.link) && exists(Self.bundle + "/bin/claude"))
         let after = try CleanHistory.load(from: fake.home)
         #expect(after.damaged.isEmpty && after.entry(entry.id)?.isRestored == true)
         #expect(after.batches.flatMap(\.entries).filter(\.canRestore).isEmpty)
+    }
+
+    /// 清理时只移走了一半，又没能退回：之后按整组核对，另一半不见了就不能只放回这一半
+    @Test(arguments: [false, true]) func partialCleanIsJudgedAsAGroup(_ isOtherHalfMissing: Bool) async throws {
+        let versions = CleanExecutorTests.versions
+        for version in ["2.1.1", "2.1.2", "2.1.3"] {
+            try fake.program("\(versions)/bundles/\(version)@abc/bin/claude")
+            try fake.link("\(versions)/\(version)", to: "bundles/\(version)@abc/bin/claude")
+        }
+        try fake.link(".local/bin/claude", to: fake.path("\(versions)/2.1.3"))
+        let items = try await fake.scanner().scan("claude-cli-versions").items.filter { $0.state == .ready }
+        let fake = fake
+        var blocked = executor
+        blocked.onStep = { step in
+            guard case .moving(let path) = step, path.components.contains("bundles") else { return }
+            try? fake.text(Self.trashedBundle, "conflict")
+            try? fake.text(Self.link, "conflict")
+        }
+        #expect(try await blocked.run(items, mode: .real).items.map(\.outcome) == [.partial])
+        try FileManager.default.removeItem(atPath: fake.path(Self.link))
+        if isOtherHalfMissing { try move(Self.bundle, "aside") }
+
+        let entry = try #require(try CleanHistory.load(from: fake.home).batches.first?.entries.first)
+        #expect(entry.moves.count == 2 && entry.waiting.count == 1)
+        #expect(entry.recovery == (isOtherHalfMissing ? .lost : .possible))
+        #expect(try await executor.restore(entry).items[0].outcome == (isOtherHalfMissing ? .skipped : .restored))
+        #expect(exists(Self.link) == !isOtherHalfMissing && exists(Self.trashedLink) == isOtherHalfMissing)
+    }
+
+    /// 过了保留期，只要还能放回，记录就留着；放回之后才清
+    @Test func expiredLogStaysWhileRestorable() async throws {
+        let entry = try await trashed()
+        func later(_ days: Double) -> CleanExecutor { CleanExecutor(environment: fake.environment(hoursLater: days * 24)) }
+        // 别的批次也不能把它清掉
+        try fake.file("Library/Caches/pip/http/x")
+        let other = try await CleanScanner(environment: fake.environment(hoursLater: 24 * 99)).scan("pip-http").items
+        #expect(try await later(99).run(other, mode: .real).items.map(\.outcome) == [.deleted])
+        #expect(try logNames().contains(entry.batch))
+
+        #expect(try await later(100).restore(entry).items[0].outcome == .restored)
+        #expect(FileManager.default.fileExists(atPath: fake.path("\(Self.root)/update.abc/x")))
+        #expect(try logNames().contains(entry.batch))
+        try fake.file("Library/Caches/pip/http/x")
+        let last = try await CleanScanner(environment: fake.environment(hoursLater: 24 * 101)).scan("pip-http").items
+        _ = try await later(101).run(last, mode: .real)
+        #expect(try !logNames().contains(entry.batch))
+    }
+
+    /// 放回记录被改成指向另一次清理：身份对不上，不能遮住还在废纸篓里的东西
+    @Test func restoreRecordMustMatchItsSource() async throws {
+        let first = try await trashed()
+        #expect(try await executor.restore(first).items[0].outcome == .restored)
+        let restoreLog = try #require(try CleanHistory.load(from: fake.home).batches.first { $0.kind == .restore }?.id)
+        // 同一个位置换成新的目录，再清理一次
+        try FileManager.default.removeItem(atPath: fake.path("\(Self.root)/update.abc"))
+        try fake.file("\(Self.root)/update.abc/x")
+        let items = try await fake.scanner().scan("shipit-vscode").items
+        #expect(try await executor.run(items, mode: .real).items.map(\.outcome) == [.trashed])
+        let second = try #require(try CleanHistory.load(from: fake.home).batches.flatMap(\.entries).first(where: \.canRestore))
+        #expect(second.batch != first.batch)
+
+        let path = Self.logs + "/" + restoreLog
+        let text = try String(contentsOfFile: fake.path(path), encoding: .utf8)
+        try fake.text(path, text.replacing(first.batch, with: second.batch))
+        let history = try CleanHistory.load(from: fake.home)
+        #expect(history.damaged == [restoreLog])
+        #expect(history.entry(second.id)?.recovery == .possible)
+        #expect(try await executor.restore(second).items[0].outcome == .restored)
+    }
+
+    /// 放回之后又清理了一次：只有后来那条能放回。放回过的又被人挪进废纸篓、没有别的记录负责时，以现状为准
+    @Test func latestRecordOwnsTheItem() async throws {
+        let first = try await trashed()
+        #expect(try await executor.restore(first).items[0].outcome == .restored)
+        try move("\(Self.root)/update.abc", ".Trash/" + first.moves[0].trashName)
+        #expect(try CleanHistory.load(from: fake.home).entry(first.id)?.recovery == .possible)
+        try move(".Trash/" + first.moves[0].trashName, "\(Self.root)/update.abc")
+
+        let items = try await fake.scanner().scan("shipit-vscode").items
+        #expect(try await executor.run(items, mode: .real).items.map(\.outcome) == [.trashed])
+        let history = try CleanHistory.load(from: fake.home)
+        #expect(history.entry(first.id)?.recovery == .done)
+        #expect(history.batches.flatMap(\.entries).filter(\.canRestore).count == 1)
+    }
+
+    /// 移过去之后核对时，有读不到的就是核对失败；指向自己内部的绝对链接不算
+    @Test func movedContentsMustBeFullyReadable() throws {
+        try fake.file("a/item/sub/x")
+        try fake.link("a/item/inside", to: fake.path("a/item/sub/x"))
+        let manifest = try fake.inspect("a/item")
+        #expect(manifest.issues.isEmpty)
+        try move("a/item", "moved")
+        let inspector = TreeInspector(home: fake.home, policy: PathPolicy(), userID: getuid())
+        func contents() throws -> [ManifestEntry] { try inspector.contents(of: fake.home.handle.openChild("moved"), movedFrom: RelativePath("a/item")) }
+        #expect(try contents() == Array(manifest.entries.dropFirst()))
+        chmod(fake.path("moved/sub"), 0)
+        defer { chmod(fake.path("moved/sub"), 0o755) }
+        #expect(throws: TreeInspector.Rejection.self) { try contents() }
     }
 
     private struct LimitedLog: AuditSink {
@@ -750,9 +900,10 @@ import Testing
         #expect(history.damaged == ["2027-01-01-000000-abcdef01.jsonl"])
     }
 
-    /// 只清确实是自己写的、而且确实过期的日志
+    /// 只清确实是自己写的、确实过期的、已经不能用来放回的日志
     @Test func onlyOwnExpiredLogsAreDiscarded() async throws {
-        _ = try await trashed()
+        let entry = try await trashed()
+        try FileManager.default.removeItem(atPath: fake.path(".Trash/" + entry.moves[0].trashName))
         let own = try logNames()[0]
         // 名字像旧日志，但内容不是；或者内容是真的，文件名的时间对不上
         let others = ["2020-01-01-120000-abcdef01.jsonl", "2020-01-01-120000-abcdef01.jsonl.bak", "2020-13-01-000000-abcdef01.jsonl", "notes.txt"]
@@ -783,7 +934,7 @@ import Testing
         let text = String(decoding: data, as: UTF8.self).replacing(try Regex(#""time":"[^"]*""#), with: #""time":"2020-01-01T12:00:00Z""#)
         #expect(CleanHistory.isLog(old, Data(text.utf8)))
         try fake.text(Self.logs + "/" + old, text)
-        try AppFolder(creatingIn: fake.home).discardOldLogs(now: .now)
+        try AppFolder(creatingIn: fake.home).discardOldLogs(now: .now, except: [])
         #expect(try Set(logNames()) == [name, old])
     }
 
@@ -836,6 +987,35 @@ import Testing
         }
         let kept = try RuleConfig.load(from: home).get().keepPaths
         #expect(Set(kept) == Set(paths))
+    }
+
+    /// 锁文件还不存在时很多人同时来：每个都要拿得到，而且锁的是同一个文件。
+    /// 只试一次碰不出问题，所以换新目录重复很多轮
+    @Test func lockSurvivesConcurrentCreation() throws {
+        let fake = try FakeHome()
+        for round in 0..<200 {
+            try fake.directory("locks/\(round)")
+            let folder = try fake.home.handle.openDescendant(["locks", "\(round)"])
+            let busy = NSLock(), failures = Counter(), overlaps = Counter()
+            DispatchQueue.concurrentPerform(iterations: 16) { _ in
+                do {
+                    let lock = try folder.lockFile("x.lock", waits: true)
+                    // 真的互斥时，这里永远没人占着
+                    if lock != nil, busy.try() { usleep(10); busy.unlock() } else { overlaps.add() }
+                    withExtendedLifetime(lock) {}
+                } catch {
+                    failures.add()
+                }
+            }
+            #expect(failures.value == 0 && overlaps.value == 0, "第 \(round) 轮")
+        }
+    }
+
+    private final class Counter: @unchecked Sendable {
+        private let lock = NSLock()
+        private var count = 0
+        var value: Int { lock.withLock { count } }
+        func add() { lock.withLock { count += 1 } }
     }
 
     /// 写进去的自己一定要读得回来；放不下就不改

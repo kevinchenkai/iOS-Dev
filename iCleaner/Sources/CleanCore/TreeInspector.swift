@@ -87,10 +87,12 @@ struct TreeInspector {
         return walk.manifest(for: target, ancestors: ancestors)
     }
 
-    /// 一个已经打开的目录里现在有什么，写法和清单里的子项相同。用来核对移动之后的内容，不看它现在叫什么
-    func contents(of directory: DirectoryHandle) throws -> [ManifestEntry] {
-        var walk = Walk(policy: policy, userID: userID, device: directory.node.device, itemPath: directory.path, links: HardLinks())
+    /// 从 `target` 移到这里的目录里现在有什么，写法和清单里的子项相同。用来核对移动之后的内容。
+    /// 有读不到的、遍历途中变动的，都算核对失败。里面的绝对链接仍按原来的位置判断。
+    func contents(of directory: DirectoryHandle, movedFrom target: RelativePath) throws -> [ManifestEntry] {
+        var walk = Walk(policy: policy, userID: userID, device: directory.node.device, itemPath: home.path + "/" + target.description, links: HardLinks())
         try walk.visit(directory, prefix: "", depth: 1)
+        if let issue = walk.issues.first { throw Rejection(issue) }
         return walk.entries
     }
 
