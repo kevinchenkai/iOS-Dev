@@ -1,0 +1,96 @@
+iCleaner/Sources/CleanCore/ScanReport.swift
+  s_5e3184ae8f2fa5::t_5822f1f3aa7dd8 28-29,54-58,86,99,108,119,122,129,133-134,141
+iCleaner/docs/reviews/M2-response-claude-20270101.md
+  s_5e3184ae8f2fa5::t_13037ab3a7aeca 1-55
+iCleaner/Sources/CleanCore/TreeInspector.swift
+  s_5e3184ae8f2fa5::t_c7a78b44886abe 9-19,23-24,35-42,44,60-61,65-68,76-77,79,84,96,125,127,132,135-136,140-163,184,188,206
+README.md
+  s_5e3184ae8f2fa5::t_e455756b71354d 7
+iCleaner/Sources/iCleaner/CleanView.swift
+  s_5e3184ae8f2fa5::t_2ce935d37c16b7 179-180,196
+  s_5e3184ae8f2fa5::t_20a58289057ad6 44,57,60-62,71-80,90,92-109,120,124,126-129,131-133,135-137,143,156,164,168,176-178,181-183,191-195,197-200,207,209-211
+iCleaner/Tests/CleanCoreTests/TierRuleTests.swift
+  s_5e3184ae8f2fa5::t_38f37ad8de68ad 1-159
+iCleaner/Tests/CleanCoreTests/FakeHome.swift
+  s_5e3184ae8f2fa5::t_38f37ad8de68ad 38-42,59
+iCleaner/Sources/CleanCore/DirectoryHandle.swift
+  s_5e3184ae8f2fa5::t_62093e44c8dfb6 112-117,129,141-147,149-150,152
+  s_5e3184ae8f2fa5::t_10efc0da55bc27 10-11,56-57,71,82-88,128,136-140,153-164
+iCleaner/AGENTS.md
+  s_5e3184ae8f2fa5::t_e455756b71354d 7,23,27,34,41,62
+iCleaner/scripts/check-readonly.sh
+  s_5e3184ae8f2fa5::t_20a58289057ad6 1-41
+iCleaner/Sources/iCleaner/ScanModel.swift
+  s_5e3184ae8f2fa5::t_20a58289057ad6 17-19,27-28,30,33-34,36,51-59
+iCleaner/Tests/CleanCoreTests/VersionTests.swift
+  s_5e3184ae8f2fa5::t_38f37ad8de68ad 7-26,51,60
+iCleaner/docs/cleaning-rules.md
+  s_5e3184ae8f2fa5::t_e455756b71354d 1-109
+iCleaner/Sources/CleanCore/Processes.swift
+  s_5e3184ae8f2fa5::t_b18a3da6107bef 87-88,95,103,117-118,126,128,136
+  s_5e3184ae8f2fa5::t_5822f1f3aa7dd8 21
+  s_5e3184ae8f2fa5::t_62093e44c8dfb6 22-25,49-51,53,56-58,60,63-64,70-72,77,81-86,89-94,96-102,104-106,108-116,119-120,122-125,132-134,140-145,159
+  s_5e3184ae8f2fa5::t_10efc0da55bc27 8,20,65-67,69,78-80,107,127,129-131,135,137-139,146-147,158,162,165,169,171,179,181-185,188-192,198,200,202,204,206-221,223-224
+  s_5e3184ae8f2fa5::t_dad6d197a1b8c9 48,121
+iCleaner/Sources/CleanCore/CleanScanner.swift
+  s_5e3184ae8f2fa5::t_20a58289057ad6 202-203
+  s_5e3184ae8f2fa5::t_5822f1f3aa7dd8 35,55,63,65,68,75,77-80,112-114,126-127,136,147,159,161-162,174-175,216,219-237
+  s_5e3184ae8f2fa5::t_ea1c8daadfb2ad 176
+iCleaner/Tests/CleanCoreTests/TreeInspectorTests.swift
+  s_5e3184ae8f2fa5::t_38f37ad8de68ad 32,70-111,138-139,146-148
+iCleaner/docs/reviews/M2-review-neon-20270101.md
+  s_5e3184ae8f2fa5::t_13037ab3a7aeca 1-117
+iCleaner/scripts/test.sh
+  s_5e3184ae8f2fa5::t_20a58289057ad6 6,8
+iCleaner/Sources/CleanCore/Rules.swift
+  s_5e3184ae8f2fa5::t_c7a78b44886abe 3-33,37,43,45-46,48-53,56-58,63,65-66,69,71-72,76-77,79-82,84,89,92,98,100-157,159-171,173-175,178-179,182-184,187-189,192-194,197-198,201-202,205-218,222-255,258-260,263-273,275-278,280-289
+iCleaner/Sources/icleaner-cli/CommandLineTool.swift
+  s_5e3184ae8f2fa5::t_20a58289057ad6 75
+  s_5e3184ae8f2fa5::t_5822f1f3aa7dd8 49,51-54,81-83
+iCleaner/docs/reviews/M2-review-codex-20270101.md
+  s_5e3184ae8f2fa5::t_13037ab3a7aeca 1-356
+iCleaner/Sources/CleanCore/RuleConfig.swift
+  s_5e3184ae8f2fa5::t_c7a78b44886abe 12-13,43
+iCleaner/Sources/CleanCore/CandidateSelection.swift
+  s_5e3184ae8f2fa5::t_5822f1f3aa7dd8 20-23,28,32-43,50,56-58,61-63,67-74,76-78,81-86,91-104,106-109,111-127,129-138,140,142-145,147-162,164,166,168-172,174,177,179-185,192-210,212-214,217,220-221,224-225,232-235,238,241,244,248,251,253,255-257,260,274-295,297-343,345-349
+  s_5e3184ae8f2fa5::t_62093e44c8dfb6 173,175-176,186-191,211,218-219,252,296
+  s_5e3184ae8f2fa5::t_20a58289057ad6 344
+iCleaner/docs/junk-cleaner-execution-plan-claude-20270101.md
+  s_5e3184ae8f2fa5::t_e455756b71354d 3,12-13,16,34,36,38-43,45,47,49,107-110,112,122,127,175,199-216
+iCleaner/Sources/CleanCore/BlockReason.swift
+  s_5e3184ae8f2fa5::t_10efc0da55bc27 8,10,12-13,40,43,50-52,56
+iCleaner/Sources/CleanCore/Versions.swift
+  s_5e3184ae8f2fa5::t_5822f1f3aa7dd8 136
+  s_5e3184ae8f2fa5::t_62093e44c8dfb6 142-144,146-147,149
+  s_5e3184ae8f2fa5::t_10efc0da55bc27 1,4-5,7-8,10,14-17,20,25-31,36,40-41,43-53,59,61,66-74,77-84,88,96-103,105,107,110,114-135,137-141,145,148,150-167,169
+iCleaner/Tests/CleanCoreTests/PathPolicyTests.swift
+  s_5e3184ae8f2fa5::t_38f37ad8de68ad 29-30,59,61-63,67-72
+  s_5e3184ae8f2fa5::t_e3f51fe3c2f3d3 73
+iCleaner/Sources/CleanCore/PathPolicy.swift
+  s_5e3184ae8f2fa5::t_10efc0da55bc27 58-60
+iCleaner/Tests/CleanCoreTests/ConfigAndRecheckTests.swift
+  s_5e3184ae8f2fa5::t_1cfb48fefc7937 222-224,226
+  s_5e3184ae8f2fa5::t_38f37ad8de68ad 25-27,53-55,58,60,62,117-130,181,189-191,217-221,225,227-267,269-272
+  s_5e3184ae8f2fa5::t_dad6d197a1b8c9 268
+  s_5e3184ae8f2fa5::t_e83b660a992767 273
+iCleaner/Tests/CleanCoreTests/RuleScanTests.swift
+  s_5e3184ae8f2fa5::t_38f37ad8de68ad 77-79,85,87-106,108-139,195-205,220-223,226-227,234,238-239,241-242,298-300,310-321
+  s_5e3184ae8f2fa5::t_1cfb48fefc7937 84,107
+  s_5e3184ae8f2fa5::t_b3d3cccdb08bdd 86,322
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.4.2",
+  "base_commit_sha": "27c79dc838d9522f047751f5d77bcb6c947cff09",
+  "prompts": {},
+  "sessions": {
+    "s_5e3184ae8f2fa5": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "bb58a765-e7e1-47e9-bdd8-ac01b3b72a40",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Kevin <1811635+kevinchenkai@users.noreply.github.com>"
+    }
+  }
+}
