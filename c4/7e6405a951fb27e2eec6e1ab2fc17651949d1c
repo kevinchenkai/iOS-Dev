@@ -1,0 +1,65 @@
+iCleaner/Sources/CleanCore/Processes.swift
+  s_5e3184ae8f2fa5::t_68bd22acfc9ba8 27
+  s_5e3184ae8f2fa5::t_d2bba94ebaa3e4 95
+iCleaner/Tests/CleanCoreTests/PathPolicyTests.swift
+  s_5e3184ae8f2fa5::t_68bd22acfc9ba8 104-122
+iCleaner/Tests/CleanCoreTests/VersionTests.swift
+  s_5e3184ae8f2fa5::t_68bd22acfc9ba8 28,42-43
+iCleaner/Tests/CleanCoreTests/TreeInspectorTests.swift
+  s_5e3184ae8f2fa5::t_68bd22acfc9ba8 92-93
+iCleaner/AGENTS.md
+  s_5e3184ae8f2fa5::t_d83adf8524ca5b 27
+iCleaner/docs/reviews/M2-review6-codex-20270101.md
+  s_dadb89a30f1039::t_1592fcca673ea7 1-61
+iCleaner/docs/reviews/M2-response6-claude-20270101.md
+  s_5e3184ae8f2fa5::t_d83adf8524ca5b 1-32
+iCleaner/Tests/CleanCoreTests/RuleScanTests.swift
+  s_5e3184ae8f2fa5::t_68bd22acfc9ba8 199,202,205-206,608,677-690
+  s_5e3184ae8f2fa5::t_377069195ceadb 691-692
+iCleaner/docs/junk-cleaner-execution-plan-claude-20270101.md
+  s_5e3184ae8f2fa5::t_d83adf8524ca5b 106
+iCleaner/Sources/CleanCore/CandidateSelection.swift
+  s_5e3184ae8f2fa5::t_87248432f511fb 80,261,325
+iCleaner/Sources/CleanCore/DirectoryHandle.swift
+  s_5e3184ae8f2fa5::t_07f278c5e61fb6 52
+iCleaner/Sources/CleanCore/LinkTrace.swift
+  s_5e3184ae8f2fa5::t_e37ce712f8ac03 65,80
+iCleaner/Sources/CleanCore/PathPolicy.swift
+  s_5e3184ae8f2fa5::t_7e1796103d0835 38,105
+iCleaner/Sources/CleanCore/ProcessFootprint.swift
+  s_5e3184ae8f2fa5::t_32b5ceae6e88d2 1,9,11,15-17,26,34-47,51-52,56-57,59-60,66-68,71
+iCleaner/Sources/CleanCore/RelativePath.swift
+  s_5e3184ae8f2fa5::t_986c4cb9bee0d5 22,35,39-49
+iCleaner/Sources/CleanCore/Rules.swift
+  s_5e3184ae8f2fa5::t_4c535df892bd62 191,296
+iCleaner/Sources/CleanCore/TreeInspector.swift
+  s_5e3184ae8f2fa5::t_3f7bb51ebac1a5 157,160-161
+iCleaner/Sources/CleanCore/Versions.swift
+  s_5e3184ae8f2fa5::t_e79c33d5fbda2a 190-195,207
+iCleaner/scripts/check-readonly.sh
+  s_5e3184ae8f2fa5::t_5e30ccbe3d72b0 26-33,51-54,76-79,84
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.4.2",
+  "base_commit_sha": "c47e6405a951fb27e2eec6e1ab2fc17651949d1c",
+  "prompts": {},
+  "sessions": {
+    "s_5e3184ae8f2fa5": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "bb58a765-e7e1-47e9-bdd8-ac01b3b72a40",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Kevin <1811635+kevinchenkai@users.noreply.github.com>"
+    },
+    "s_dadb89a30f1039": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2d151-d1e4-7380-bc27-82f860e12478",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "Kevin <1811635+kevinchenkai@users.noreply.github.com>"
+    }
+  }
+}
