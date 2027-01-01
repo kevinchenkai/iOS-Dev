@@ -23,6 +23,8 @@
    security find-identity -p codesigning
    ```
 
+   后面带 `CSSMERR_TP_NOT_TRUSTED`、有效身份为 0 都是正常的：系统不信任自签名根证书，但不影响本机签名，不需要改信任设置。
+
 6. 在项目目录运行 `./scripts/install.sh`。第一次签名时系统会询问是否允许 `codesign` 使用密钥，输入登录密码后点“始终允许”。
 
 脚本输出的“签名依据”里出现 `certificate`，就说明用上了这个证书；出现 `cdhash` 则仍是临时签名。

@@ -15,7 +15,9 @@ cp "$BIN_DIR/iCleaner" "$APP/Contents/MacOS/iCleaner"
 cp Resources/Info.plist "$APP/Contents/Info.plist"
 plutil -lint -s "$APP/Contents/Info.plist"
 
-if security find-identity -p codesigning | grep -qF "\"$IDENTITY\""; then
+# 先存进变量再匹配：直接接 grep -q 会提前关管道，在 pipefail 下可能误判为没有证书
+identities="$(security find-identity -p codesigning)"
+if [[ "$identities" == *"\"$IDENTITY\""* ]]; then
     echo "签名：${IDENTITY}"
     codesign --force --sign "$IDENTITY" "$APP"
 else
