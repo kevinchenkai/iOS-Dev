@@ -49,7 +49,7 @@ public final class DirectoryHandle: Sendable {
 
     /// 打开绝对路径。路径中任何一级是链接都会失败，调用方要先传入真实路径。
     public static func open(absolutePath path: String) throws -> DirectoryHandle {
-        guard !path.split(separator: "/").contains(where: { PathPolicy.isForbiddenName(String($0)) }) else { throw FileSystemError.offLimits(path) }
+        guard !pathComponents(path).contains(where: PathPolicy.isForbiddenName) else { throw FileSystemError.offLimits(path) }
         let fd = Darwin.open(path, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW_ANY)
         guard fd >= 0 else { throw FileSystemError.current(path) }
         return try DirectoryHandle(descriptor: fd, path: path)

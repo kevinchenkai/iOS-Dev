@@ -77,7 +77,7 @@ struct CandidateSelector {
         var selection = Selection()
         for name in try entries(root) {
             guard matching(name) else {
-                if listsOthers, !name.hasPrefix(".") { selection.candidates.append(.blocked(name, .unrecognizedName)) }
+                if listsOthers, !isHidden(name) { selection.candidates.append(.blocked(name, .unrecognizedName)) }
                 continue
             }
             let kind = try root.metadata(name).kind
@@ -258,7 +258,7 @@ struct CandidateSelector {
             group.contains { !users[$0, default: []].isSubset(of: group) }
         }
 
-        func isUsedByVersion(bundle: String) -> Bool { users["bundles/" + bundle, default: []].contains { !$0.hasPrefix("bundles/") } }
+        func isUsedByVersion(bundle: String) -> Bool { users["bundles/" + bundle, default: []].contains { !$0.utf8.starts(with: "bundles/".utf8) } }
     }
 
     /// 查遍整个版本目录里的链接，包括要保留的版本内部。看不懂的、绕了几层的、断开的都算，它们同样依赖实体。
@@ -322,7 +322,7 @@ struct CandidateSelector {
         let users = try linkUsers()
 
         for name in try entries(root) {
-            let isStaged = name.hasPrefix(".")
+            let isStaged = isHidden(name)
             guard let version = ToolVersion.dated(isStaged ? String(name.dropFirst()) : name), try root.metadata(name).kind == .directory else {
                 selection.candidates.append(.blocked(name, .unrecognizedName))
                 continue

@@ -19,7 +19,7 @@ public struct RelativePath: Hashable, Sendable, CustomStringConvertible {
     }
 
     public init(_ string: String) throws {
-        try self.init(string.split(separator: "/", omittingEmptySubsequences: false).map(String.init))
+        try self.init(pathComponents(string, omittingEmpty: false))
     }
 
     public func appending(_ name: String) throws -> RelativePath {
@@ -32,9 +32,20 @@ public struct RelativePath: Hashable, Sendable, CustomStringConvertible {
     public var displayPath: String { "~/" + description }
 
     static func isValid(_ name: String) -> Bool {
-        !name.isEmpty && name != "." && name != ".." && !name.contains("/") && !name.contains("\0")
+        !name.isEmpty && name != "." && name != ".." && !name.utf8.contains { $0 == UInt8(ascii: "/") || $0 == 0 }
     }
 }
+
+/// 拆开路径。代码里处理路径只能用这两个函数，不能直接用 `split(separator: "/")` 或 `hasPrefix("/")`：
+/// Swift 按显示出来的字符拆分，斜杠后面紧跟组合符（例如 U+0301）时会并成一个字符，于是漏掉一级；
+/// 系统只认斜杠这个字节。`test.sh` 会检查。
+func pathComponents(_ path: some StringProtocol, omittingEmpty: Bool = true) -> [String] {
+    String(path).unicodeScalars.split(separator: "/", omittingEmptySubsequences: omittingEmpty).map { String($0) }
+}
+
+func isAbsolutePath(_ path: some StringProtocol) -> Bool { path.utf8.first == UInt8(ascii: "/") }
+
+func isHidden(_ name: String) -> Bool { name.utf8.first == UInt8(ascii: ".") }
 
 /// 文件名比较用的统一写法。本机磁盘不区分大小写，同一个名字也可能有两种 Unicode 写法；
 /// 零宽字符等看不见的字符一并去掉，避免伪装成别的名字。

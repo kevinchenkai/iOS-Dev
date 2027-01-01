@@ -187,9 +187,13 @@ struct GradleProjects {
         guard !properties.unicodeScalars.contains(where: ambiguous.contains) else { return nil }
 
         var urls: [Substring] = []
-        for line in properties.split(whereSeparator: \.isNewline).map({ $0.trimmingCharacters(in: .whitespaces) }) {
+        for raw in properties.split(whereSeparator: \.isNewline) {
+            let start = raw.drop { " \t".contains($0) }
+            if start.hasPrefix("#") || start.hasPrefix("!") { continue }
+            // 注释以外只认 ASCII：组合符会和前面的 `=`、`?`、`/` 并成一个字符，让下面的判断看漏
+            guard raw.utf8.allSatisfy({ $0 < 128 }) else { return nil }
+            let line = start.trimmingCharacters(in: .whitespaces)
             guard !line.hasSuffix("\\") else { return nil }
-            if line.hasPrefix("#") || line.hasPrefix("!") { continue }
             let key = line.prefix { !"=: \t".contains($0) }
             guard !key.contains("\\") else { return nil }
             if key == "distributionUrl" { urls.append(line.dropFirst(key.count)) }
@@ -200,7 +204,7 @@ struct GradleProjects {
         if let separator = url.first, "=:".contains(separator) { url = url.dropFirst().drop(while: blank) }
 
         let plain = url.replacing("\\:", with: ":")
-        guard plain.hasPrefix("https://"), !plain.contains(where: { "\\?#% \t".contains($0) }), let file = plain.split(separator: "/").last else { return nil }
+        guard plain.hasPrefix("https://"), !plain.contains(where: { "\\?#% \t".contains($0) }), let file = pathComponents(plain).last else { return nil }
         return distribution(file).flatMap { ["bin.zip", "all.zip"].contains($0.kind) ? ToolVersion.gradle($0.version) : nil }
     }
 

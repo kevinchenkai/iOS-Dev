@@ -35,7 +35,7 @@ public struct PathPolicy: Sendable {
         let label: String
 
         init(_ path: String, label: String) {
-            pattern = path.split(separator: "/").map { NamePattern(String($0)) }
+            pattern = pathComponents(path).map { NamePattern($0) }
             self.label = label
         }
 
@@ -102,7 +102,7 @@ public struct PathPolicy: Sendable {
 
     /// 主目录之外的绝对路径能不能读元数据。通往允许位置和主目录的各级上级目录也可以。
     static func isReadable(outsideHome components: [String], home: HomeDirectory) -> Bool {
-        let allowed = readableOutsideHome + [home.path.split(separator: "/").map(String.init)]
+        let allowed = readableOutsideHome + [pathComponents(home.path)]
         return !components.contains(where: isForbiddenName)
             && (readableOutsideHome.contains { components.starts(with: $0) } || allowed.contains { $0.starts(with: components) })
     }

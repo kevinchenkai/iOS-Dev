@@ -23,9 +23,14 @@ PATTERN="$PATTERN|O_(WRONLY|RDWR|CREAT|TRUNC|APPEND)|forWriting|forUpdating"
 WRITE='\.write\('
 STANDARD='FileHandle\.standard(Output|Error)\.write\('
 
-# 直接用路径读文件系统的调用，只允许出现在这几个文件里：它们负责先查禁区再访问
-READ="(^|[^[:alnum:]_.])(l?stat|fstat(at)?|open(at)?|readlink(at)?|f?access(at)?|realpath|f?d?opendir|getattrlist(at)?|getxattr)\\("
-READ="$READ|Darwin\\.(l?stat|open|readlink|access|realpath|opendir)$E|(Data|String|FileHandle)\\((contentsOf|forReading)|${B}FileManager$E"
+# 直接读文件系统的调用，只允许出现在这几个文件里：它们负责先检查能不能读再访问
+SYSCALLS='l?stat|fstat|fstatat|open|openat|readlink|readlinkat|access|faccessat|realpath|opendir|fdopendir|scandir|getattrlist|getattrlistat|getattrlistbulk|getxattr|listxattr|statfs|fts_open|glob|mmap'
+READ="(^|[^[:alnum:]_.])($SYSCALLS)\\(|Darwin\\.($SYSCALLS)$E"
+READ="$READ|$B(FileManager|InputStream|FileWrapper|DispatchIO|contentsOfFile|contentsOfDirectory|forReadingFrom|forReadingAtPath|checkResourceIsReachable|resourceValues|contentsOf)$E"
+# 两种例外：给数组追加内容；只查磁盘容量
+HARMLESS='\.(append|insert)\(contentsOf:|resourceValues\(forKeys: \[\.volumeTotalCapacityKey, \.volumeAvailableCapacityKey\]\)'
+# 直接按字符拆路径会漏掉组合符前面的斜杠，只能用 RelativePath.swift 里的函数
+SPLIT='split\(separator: "/"|(hasPrefix|hasSuffix|contains|firstIndex\(of:|range\(of:)[( ]*"/"'
 READERS='DirectoryHandle.swift LinkTrace.swift'
 
 # 打印有问题的行。0 = 有问题，1 = 没有，其他 = 出错
@@ -42,6 +47,10 @@ violations() {
     for name in $READERS; do excluded+=("--exclude=$name"); done
     status=0
     read="$(grep -rnE "${excluded[@]}" "$READ" "$1")" || status=$?
+    [ $status -le 1 ] || return 2
+    read="$(printf '%s\n' "$read" | sed -E "s/$HARMLESS//g" | sed -E 's/^([^:]*:[0-9]*:)/\1 /' | grep -E "$READ" || true)"
+    status=0
+    read="$read"$'\n'"$(grep -rnE --exclude=RelativePath.swift "$SPLIT" "$1")" || status=$?
     [ $status -le 1 ] || return 2
     found="$(printf '%s\n%s\n%s\n' "$found" "$written" "$read" | grep . | sort -u || true)"
     [ -n "$found" ] || return 1
@@ -64,12 +73,15 @@ for text in 'try fm.removeItem(at: u)' 'unlink(p)' 'Darwin.unlink(p)' 'let f = D
     'FileHandle.standardOutput.write(d); try d.write(to: u)' 'rename(a, b)' 'let r = Darwin.rename' 'let move = rename' 'run(rename, a)' \
     'open(p, O_RDWR)' 'fopen(path, "w")' 'Darwin.write(fd, p, n)' 'write(fd, p, n)' 'Darwin.chown(p, u, g)' \
     'FileHandle(forWritingTo: url)' 'try data.write(to: url)' $'try data.write(\n    to: url)' 'handle.write(data)' \
-    'lstat(p, &st)' 'Darwin.open(p, O_RDONLY)' 'realpath(p, nil)' 'try Data(contentsOf: u)' 'FileManager.default.fileExists(atPath: p)' \
+    'lstat(p, &st)' 'Darwin.open(p, O_RDONLY)' 'realpath(p, nil)' 'try Data(contentsOf: u)' $'try Data(\n    contentsOf: u)' \
+    'Darwin.fstatat(fd, n, &st, 0)' 'Darwin.openat(fd, n, 0)' 'Darwin.readlinkat(fd, n, b, c)' 'let f = Darwin.lstat' \
+    'try url.resourceValues(forKeys: [.fileSizeKey])' 'a.append(contentsOf: b); try Data(contentsOf: u)' \
+    'path.split(separator: "/")' 'path.hasPrefix("/")' 'name.contains("/")' 'FileManager.default.fileExists(atPath: p)' \
     'NSWorkspace.shared.recycle([u])' 'try fm.trashItem(at: u, resultingItemURL: nil)'; do
     expect 0 "$text"
 done
 for text in '.font(.system(size: 4))' 'case unlinkedBundle' 'RunningProcess(id: 1)' 'set.remove(x)' 'case isSymlink(String)' 'case directory, symlink, other' 'files[1] = link' \
-    'list.append(contentsOf: x)' 'DirectoryHandle.open(absolutePath: p)' 'openWindow(id: x)' 'struct ProcessSnapshot' 'FileHandle.standardError.write(data)' 'var link = links.files[1]' 'link.seen += 1'; do
+    'list.append(contentsOf: x)' 'try url.resourceValues(forKeys: [.volumeTotalCapacityKey, .volumeAvailableCapacityKey])' 'pathComponents(path)' 'DirectoryHandle.open(absolutePath: p)' 'openWindow(id: x)' 'struct ProcessSnapshot' 'FileHandle.standardError.write(data)' 'var link = links.files[1]' 'link.seen += 1'; do
     expect 1 "$text"
 done
 

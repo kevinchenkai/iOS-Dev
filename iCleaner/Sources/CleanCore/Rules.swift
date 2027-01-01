@@ -188,7 +188,7 @@ public enum RuleCatalog {
         CleanRule(
             .yourCall, "puccinialin-toolchain", "puccinialin 的 Rust 工具链", root: "Library/Caches/puccinialin",
             tools: [.puccinialin], note: "离线时无法重建，下次构建要重新下载",
-            selector: .children(kinds: [.directory], listsOthers: false) { !$0.hasPrefix(".") }
+            selector: .children(kinds: [.directory], listsOthers: false) { !isHidden($0) }
         ),
         CleanRule(
             .yourCall, "npx-cache", "npx 缓存", root: ".npm/_npx",
@@ -293,7 +293,7 @@ public enum RuleCatalog {
 
     /// 没见过真实样本，只认常见的安装包格式；状态文件、目录和其他格式都跳过
     @Sendable private static func isUpdatePackage(_ name: String) -> Bool {
-        !name.hasPrefix(".") && [".zip", ".dmg", ".pkg"].contains { name.lowercased().hasSuffix($0) }
+        !isHidden(name) && [".zip", ".dmg", ".pkg"].contains { name.lowercased().hasSuffix($0) }
     }
 
     /// Chromium 内核的标准缓存目录。不含 Service Worker、IndexedDB 等可能存有离线数据的目录。

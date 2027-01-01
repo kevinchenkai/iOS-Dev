@@ -196,14 +196,14 @@ import Testing
     }
 
     /// 自己留了认不出版本的回退程序，并且有入口启动它：不知道该从哪个版本开始保留
-    @Test func launchedUnknownVersionBlocksRule() async throws {
+    @Test(arguments: ["2.0.9-backup", "\u{301}2.0.9-backup"]) func launchedUnknownVersionBlocksRule(_ name: String) async throws {
         for version in ["2.1.1", "2.1.2", "2.1.3"] { try install(version) }
         try launch("2.1.3")
-        try fake.program("\(Self.root)/2.0.9-backup")
+        try fake.program("\(Self.root)/\(name)")
         let approved = try await fake.scanner().scan().readyItems
         #expect(approved.map(\.name) == ["2.1.1"])
-        #expect(try await fake.scanner().scan(Self.rule)["2.0.9-backup"]?.codes == [.unrecognizedName])
-        try fake.link(".local/bin/claude-rollback", to: fake.path("\(Self.root)/2.0.9-backup"))
+        #expect(try await fake.scanner().scan(Self.rule)[name]?.codes == [.unrecognizedName])
+        try fake.link(".local/bin/claude-rollback", to: fake.path("\(Self.root)/\(name)"))
         let result = try await fake.scanner().scan(Self.rule)
         #expect(result.reasons.map(\.code) == [.currentVersionUnknown])
         #expect(result.names(.ready).isEmpty)
@@ -605,6 +605,7 @@ import Testing
         "-ILibrary/Caches/node-gyp/./22.1.0/include/node", "-ILibrary/Caches/node-gyp//22.1.0/include/node",
         "-ILibrary/Caches/pip/../node-gyp/22.1.0/include/node", "-I./Library/Caches/node-gyp/22.1.0", "-Ix/../../home/Library/Caches/node-gyp/22.1.0",
         "--include=a:Library//Caches/./node-gyp/22.1.0", "cc -ILibrary/Caches/node-gyp/./22.1.0/include x.c",
+        "-I./\u{301}x/../Library/Caches/node-gyp/22.1.0", "--a=\u{301}b,Library/Caches/node-gyp/22.1.0/\u{301}x",
         "file:///x/Library/Caches/node%2Dgyp/22.1.0/a.h", "Library/Caches/node\\-gyp/22.1.0",
     ]) func equivalentSpellingsCountAsRunning(_ argument: String) async throws {
         try fake.file("Library/Caches/node-gyp/22.1.0/include/node/node.h")
@@ -671,6 +672,22 @@ import Testing
         let trace = LinkTrace(path: fake.path(".local/bin/helper"), home: fake.home)
         // 走过入口自己的路径，再走到与 outside 同级的上一层为止，没有碰 outside
         #expect(trace.places.count == fake.home.path.split(separator: "/").count * 2 + 2)
+    }
+
+    /// 文件名以组合符开头时，它和前面的斜杠在 Swift 里是同一个字符，不能因此漏掉一级
+    @Test(arguments: [
+        ("../../../\u{301}outside", BlockReason(.launchersUnreadable, "~/.local/bin/x")),
+        ("../../src/.git/\u{301}tool", BlockReason(.launchersUnreadable, "~/.local/bin/x")),
+        ("../../.npm/_cacache/\u{301}tool", BlockReason(.usedByLauncher)),
+    ]) func combiningMarkDoesNotHideALevel(_ target: String, reason: BlockReason) async throws {
+        try fake.program(".npm/_cacache/\u{301}tool")
+        try fake.program("src/.git/\u{301}tool")
+        try FileManager.default.copyItem(atPath: "/bin/ls", toPath: fake.url.deletingLastPathComponent().path + "/\u{301}outside")
+        let approved = try await fake.scanner().scan().readyItems
+        #expect(approved.map(\.name) == ["_cacache"])
+        try fake.link(".local/bin/x", to: target)
+        #expect(try await fake.scanner().scan("npm-cacache")["_cacache"]?.reasons == [reason])
+        #expect(try await fake.scanner().recheck(approved).values.map(\.self) == [reason])
     }
 
     /// 启动目录本身用 Git 管理，不影响清理；`.git` 是链接时说不清

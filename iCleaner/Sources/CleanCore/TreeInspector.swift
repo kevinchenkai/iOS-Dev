@@ -154,11 +154,11 @@ struct TreeInspector {
         /// 而且退回的层数不能超出处理对象；绝对路径要求写法完全一致。
         private func linkStaysInside(path: String, name: String, in directory: DirectoryHandle) -> Bool {
             guard let target = try? directory.readLink(name) else { return false }
-            let steps = target.split(separator: "/").filter { $0 != "." }
+            let steps = pathComponents(target).filter { $0 != "." }
             let names = steps.drop { $0 == ".." }
             guard !names.contains("..") else { return false }
-            if target.hasPrefix("/") { return steps.count == names.count && ("/" + names.joined(separator: "/") + "/").hasPrefix(itemPath + "/") }
-            let depth = path.split(separator: "/").count - 1
+            if isAbsolutePath(target) { return steps.count == names.count && names.starts(with: pathComponents(itemPath)) }
+            let depth = pathComponents(path).count - 1
             return steps.count - names.count <= depth
         }
 

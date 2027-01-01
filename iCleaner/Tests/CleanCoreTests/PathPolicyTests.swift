@@ -101,4 +101,23 @@ import Testing
     @Test func noRuleIsOffLimits() {
         #expect(RuleCatalog.all.allSatisfy { !PathPolicy.isOffLimits(inHome: $0.root.components) })
     }
+
+    /// 系统只认斜杠这个字节，后面跟着组合符也一样
+    @Test func pathsAreSplitByByte() throws {
+        #expect(pathComponents("/a/\u{301}b//c") == ["a", "\u{301}b", "c"])
+        #expect(pathComponents("a/\u{301}b//c", omittingEmpty: false) == ["a", "\u{301}b", "", "c"])
+        #expect(isAbsolutePath("/\u{301}a") && !isAbsolutePath("a/") && !isAbsolutePath(""))
+        #expect(try RelativePath("a/\u{301}b").components.count == 2)
+        #expect(throws: PathError.self) { try RelativePath(["a/\u{301}b"]) }
+        #expect(throws: PathError.self) { try RelativePath(["a\0\u{301}b"]) }
+        #expect(isHidden(".\u{301}a"))
+        #expect(RunningProcess(id: 1, path: "/Applications/Cursor.app/\u{301}x/y").belongs(toApp: "Cursor.app"))
+    }
+
+    @Test func nameWithSlashInsideIsRejected() throws {
+        let fake = try FakeHome()
+        try fake.file("a/\u{301}b")
+        #expect(throws: PathError.self) { try fake.home.handle.metadata("a/\u{301}b") }
+        #expect(throws: FileSystemError.self) { try DirectoryHandle.open(absolutePath: fake.path("a/.git/\u{301}b")) }
+    }
 }

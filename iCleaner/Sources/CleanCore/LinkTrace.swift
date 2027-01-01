@@ -62,7 +62,7 @@ struct LinkTrace {
                 end = .unknown
                 return
             }
-            if target.hasPrefix("/") { current = [] }
+            if isAbsolutePath(target) { current = [] }
             pending += Self.components(target)
         }
         // 上面没有模仿系统的所有细节（例如 `文件/..` 其实走不通），系统自己也能走到才算数
@@ -77,7 +77,7 @@ struct LinkTrace {
 
     /// 倒序，方便从末尾取下一段
     private static func components(_ path: String) -> [String] {
-        path.split(separator: "/").filter { $0 != "." }.map(String.init).reversed()
+        pathComponents(path).filter { $0 != "." }.reversed()
     }
 
     private static func target(of link: String) -> String? {

@@ -24,7 +24,7 @@ public struct RunningProcess: Sendable {
     /// 是不是某个 App 的主程序或辅助进程，例如 `Claude.app`；也可以直接写进程名
     func belongs(toApp app: String) -> Bool {
         let app = normalizedName(app)
-        return normalizedName(path).contains("/" + app + "/") || normalizedName(name) == app
+        return pathComponents(normalizedName(path)).contains(app) || normalizedName(name) == app
     }
 }
 
@@ -92,7 +92,7 @@ public struct SystemProcessProvider: ProcessProvider {
             }
             let directory = try calls.workingDirectory(pid).get()
             // 接口说成功但没给出目录，相对路径就还原不了
-            guard directory.hasPrefix("/") else { return .unreadable }
+            guard isAbsolutePath(directory) else { return .unreadable }
             return .process(RunningProcess(
                 id: pid,
                 path: try calls.path(pid).get(),

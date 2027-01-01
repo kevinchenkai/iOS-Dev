@@ -89,6 +89,8 @@ import Testing
         ("Versions/../Versions/A", false), ("up/../../outside", false),
         // 先退到外面再按名字走回来，也不能证明走回的是同一个目录
         ("../../c/F.framework/Versions/A", false), ("../../c\u{200B}/x", false),
+        // 组合符会和前面的斜杠并成一个字符，按字符拆分就数不清退了几层
+        ("../../\u{301}outside", false), ("/\u{301}outside", false), ("Versions/\u{301}/../../../../x", false), ("../\u{301}x", true),
     ]) func linksMayOnlyStayInside(_ target: String, allowed: Bool) throws {
         try fake.file("c/F.framework/Versions/A/F")
         try fake.link("c/F.framework/Current", to: target)

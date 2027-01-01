@@ -25,7 +25,7 @@ import Testing
 
     private static let official = "distributionUrl=https\\://services.gradle.org/distributions/gradle-9.8.2-all.zip"
 
-    @Test(arguments: [official, "a=b\n# x\n" + official + "\n", "distributionUrlOther=x\n" + official, "distributionUrl : https://x/gradle-9.8.2-bin.zip"])
+    @Test(arguments: [official, "a=b\n# 中文注释\n  ! x\n" + official + "\n", "distributionUrlOther=x\n" + official, "distributionUrl : https://x/gradle-9.8.2-bin.zip"])
     func readsWrapperVersion(_ properties: String) {
         #expect(GradleProjects.version(in: properties) == ToolVersion.gradle("9.8.2"))
     }
@@ -39,6 +39,8 @@ import Testing
         official + "\ndistribution\\u0055rl=https\\://x/gradle-8.11-bin.zip",
         "distributionUrl=https\\://x/gradle-8.11-bin.zip?ref=/gradle-9.1.0-all.zip", "distributionUrl=https\\://x/gradle-8.11-bin.zip#/gradle-9.1.0-all.zip",
         "distributionUrl=https\\://x/gradle-8.11\\u002e1-bin.zip", "distributionUrl=gradle-8.11-bin.zip", "distributionUrl=https\\://x/gradle--8.11--bin.zip",
+        // 组合符会和前面的符号并成一个字符
+        "distributionUrl=https\\://x/gradle-8.11-bin.zip?\u{301}/gradle-9.8.2-all.zip", official + "\ndistributionUrl=\u{301}https\\://x/gradle-8.11-bin.zip",
         official + "\u{C}distributionUrl=https\\://x/gradle-8.11-bin.zip",
     ])
     func rejectsUnclearWrapper(_ properties: String) {
