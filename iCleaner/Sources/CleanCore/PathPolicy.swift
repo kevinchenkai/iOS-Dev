@@ -80,24 +80,38 @@ public struct PathPolicy: Sendable {
 
     /// 返回拒绝原因；nil 表示禁区和保留名单都不涉及
     public func denial(for path: RelativePath) -> BlockReason? {
-        if path.components.contains(where: isForbiddenName) { return BlockReason(.forbiddenPath, ".git") }
+        if path.components.contains(where: Self.isForbiddenName) { return BlockReason(.forbiddenPath, ".git") }
         if let hit = Self.forbidden.first(where: { $0.overlaps(path) }) { return BlockReason(.forbiddenPath, hit.label) }
         if let hit = Self.kept.first(where: { $0.overlaps(path) }) { return BlockReason(.keptApp, hit.label) }
         if let hit = userKept.first(where: { $0.overlaps(path) }) { return BlockReason(.userKept, hit.label) }
         return nil
     }
 
-    /// 连元数据都不能读的位置：禁区本身和里面的一切。追踪链接、遍历目录时，每往下一级都要先问它。
-    /// - Parameters:
-    ///   - components: 相对主目录；在主目录之外为空
-    ///   - name: 准备访问的这一级的名称
-    static func isOffLimits(_ components: [String], name: String) -> Bool {
-        normalizedName(name) == forbiddenName || forbidden.contains { $0.contains(components) }
+    // MARK: - 访问前的检查
+
+    /// 主目录之外只有这几处可以读元数据，用来弄清启动入口指向哪里：系统、应用和 Homebrew 装程序的地方。
+    /// 其他位置（外置磁盘、别的用户、临时目录）一律不碰。这是放行判断，要求写法完全一致。
+    private static let readableOutsideHome = [
+        ["Applications"], ["Library"], ["System", "Library"], ["bin"], ["sbin"], ["usr"], ["opt", "homebrew"],
+    ]
+
+    /// 主目录里连元数据都不能读的位置：禁区本身和里面的一切
+    static func isOffLimits(inHome components: [String]) -> Bool {
+        components.contains(where: isForbiddenName) || forbidden.contains { $0.contains(components) }
     }
 
-    /// 在任何位置都不能碰的名称
-    public func isForbiddenName(_ name: String) -> Bool {
-        normalizedName(name) == Self.forbiddenName
+    /// 主目录之外的绝对路径能不能读元数据。通往允许位置和主目录的各级上级目录也可以。
+    static func isReadable(outsideHome components: [String], home: HomeDirectory) -> Bool {
+        let allowed = readableOutsideHome + [home.path.split(separator: "/").map(String.init)]
+        return !components.contains(where: isForbiddenName)
+            && (readableOutsideHome.contains { components.starts(with: $0) } || allowed.contains { $0.starts(with: components) })
+    }
+
+    /// 在任何位置都不能碰的名称，连元数据也不读
+    static func isForbiddenName(_ name: String) -> Bool {
+        // 遍历时每个文件都要问一次，先处理最常见的情况
+        if name.utf8.count != 4, name.utf8.allSatisfy({ $0 < 128 }) { return false }
+        return normalizedName(name) == forbiddenName
     }
 }
 

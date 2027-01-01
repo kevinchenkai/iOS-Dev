@@ -137,7 +137,6 @@ struct TreeInspector {
             let place = path.isEmpty ? nil : path
 
             var problems: [BlockReason.Code] = []
-            if !path.isEmpty, policy.isForbiddenName(name) { problems.append(.protectedInside) }
             if node.isCloudPlaceholder { problems.append(.cloudPlaceholder) }
             if node.device != device { problems.append(.crossVolume) }
             if node.ownerID != userID { problems.append(.notOwned) }
@@ -205,6 +204,7 @@ extension BlockReason {
         self = switch error {
         case .isSymlink: BlockReason(.symlinkInPath, path)
         case .crossesVolume: BlockReason(.crossVolume, path)
+        case .offLimits: path == nil ? BlockReason(.forbiddenPath) : BlockReason(.protectedInside, path)
         case .notDirectory: BlockReason(.unexpectedKind, path)
         case .changed: BlockReason(.changedSinceScan, path)
         // 遍历途中消失也算“读不到”，由调用方重新扫描

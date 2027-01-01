@@ -68,7 +68,7 @@ import Testing
         try launch("2.1.4")
         try install("2.0.1", bundle: "2.0.1@shared")
         try fake.link("\(Self.root)/2.0.1-copy", to: "bundles/2.0.1@shared/claude.app/Contents/MacOS/claude")
-        try fake.link("\(Self.root)/2.0.0", to: fake.outside.path)
+        try fake.link("\(Self.root)/2.0.0", to: "/bin/ls")
         try fake.file("\(Self.root)/bundles/2.1.5@new/claude.app/x")
         try fake.file("\(Self.root)/notes.txt")
         try fake.link("\(Self.root)/2.0.2", to: "bundles/2.0.2@gone/claude.app/x")
@@ -173,6 +173,51 @@ import Testing
         let result = try await fake.scanner().scan(Self.rule)
         #expect(result["2.1.1"]?.codes == [.sharedBundle])
         #expect(result["bundles/2.1.5@new"]?.codes == [.unlinkedBundle])
+    }
+
+    /// 链接指向主目录外不能访问的位置，说不清它有没有绕回来
+    @Test(arguments: [false, true]) func linkToUnknownPlaceBlocksRule(_ exists: Bool) async throws {
+        for version in ["2.1.1", "2.1.2", "2.1.3"] { try install(version) }
+        try launch("2.1.3")
+        if exists { try FileManager.default.createDirectory(at: fake.outside, withIntermediateDirectories: true) }
+        try fake.link("\(Self.root)/2.0.0", to: fake.outside.path)
+        #expect(try await fake.scanner().scan(Self.rule).reasons == [BlockReason(.linksUnreadable, "2.0.0")])
+    }
+
+    /// 同一个链接有两个名称，移走一个，另一个就断了
+    @Test func hardLinkedVersionLinkIsAnotherUser() async throws {
+        for version in ["2.1.1", "2.1.2", "2.1.3"] { try install(version) }
+        try launch("2.1.3")
+        let approved = try await fake.scanner().scan().readyItems
+        #expect(approved.map(\.name) == ["2.1.1"])
+        #expect(linkat(AT_FDCWD, fake.path("\(Self.root)/2.1.1"), AT_FDCWD, fake.path("\(Self.root)/pinned"), 0) == 0)
+        #expect(try await fake.scanner().scan(Self.rule)["2.1.1"]?.codes == [.sharedBundle])
+        #expect(try await fake.scanner().recheck(approved).values.map(\.code) == [.sharedBundle])
+    }
+
+    /// 自己留了认不出版本的回退程序，并且有入口启动它：不知道该从哪个版本开始保留
+    @Test func launchedUnknownVersionBlocksRule() async throws {
+        for version in ["2.1.1", "2.1.2", "2.1.3"] { try install(version) }
+        try launch("2.1.3")
+        try fake.program("\(Self.root)/2.0.9-backup")
+        let approved = try await fake.scanner().scan().readyItems
+        #expect(approved.map(\.name) == ["2.1.1"])
+        #expect(try await fake.scanner().scan(Self.rule)["2.0.9-backup"]?.codes == [.unrecognizedName])
+        try fake.link(".local/bin/claude-rollback", to: fake.path("\(Self.root)/2.0.9-backup"))
+        let result = try await fake.scanner().scan(Self.rule)
+        #expect(result.reasons.map(\.code) == [.currentVersionUnknown])
+        #expect(result.names(.ready).isEmpty)
+        #expect(try await fake.scanner().recheck(approved).values.map(\.code) == [.currentVersionUnknown])
+    }
+
+    /// 版本目录最上层的 `.git`，不管是文件还是目录
+    @Test(arguments: ["", "/HEAD"]) func gitInVersionsBlocksRule(_ inside: String) async throws {
+        for version in ["2.1.1", "2.1.2", "2.1.3"] { try install(version) }
+        try launch("2.1.3")
+        try fake.file("\(Self.root)/.git\(inside)")
+        let result = try await fake.scanner().scan(Self.rule)
+        #expect(result.reasons == [BlockReason(.linksUnreadable, ".git")])
+        #expect(result[".git"]?.codes == [.unrecognizedName, .linksUnreadable])
     }
 
     /// 旧程序包旁边有个看着一样的目录，里面的链接指向旧程序包
@@ -605,12 +650,36 @@ import Testing
     /// 从系统的另一个路径进主目录，也要认出禁区
     @Test func forbiddenZoneIsFoundThroughOtherPath() throws {
         try fake.link(".ssh/pin", to: "/bin/ls")
-        try fake.link("direct", to: "/bin/ls")
-        let other = "/System/Volumes/Data" + fake.home.path
-        try #require(FileManager.default.fileExists(atPath: other))
-        #expect(LinkTrace(path: other + "/.ssh/pin", home: fake.home).end == .unknown)
-        #expect(LinkTrace(path: other + "/.ssh/pin", home: fake.home).places.allSatisfy { $0.inHome == nil || $0.inHome == [] })
-        guard case .program = LinkTrace(path: other + "/direct", home: fake.home).end else { Issue.record("应当能走到"); return }
+        let trace = LinkTrace(path: "/System/Volumes/Data" + fake.home.path + "/.ssh/pin", home: fake.home)
+        #expect(trace.end == .unknown)
+        #expect(trace.places.count == 1)
+    }
+
+    /// 入口经过外置磁盘之类的位置：不访问，也就不知道它会不会绕回来，所以都不清
+    @Test(arguments: [false, true]) func launcherThroughOtherPlacesBlocksEverything(_ exists: Bool) async throws {
+        try fake.file(".npm/_cacache/x")
+        try fake.program("opt/tool")
+        if exists {
+            try FileManager.default.createDirectory(at: fake.outside, withIntermediateDirectories: true)
+            try FileManager.default.createSymbolicLink(atPath: fake.outside.path + "/hop", withDestinationPath: fake.path("opt/tool"))
+        }
+        let approved = try await fake.scanner().scan().readyItems
+        #expect(approved.map(\.name) == ["_cacache"])
+        try fake.link(".local/bin/helper", to: fake.outside.path + "/hop")
+        #expect(try await fake.scanner().scan().readyItems.isEmpty)
+        #expect(try await fake.scanner().recheck(approved).values.map(\.self) == [BlockReason(.launchersUnreadable, "~/.local/bin/helper")])
+        let trace = LinkTrace(path: fake.path(".local/bin/helper"), home: fake.home)
+        // 走过入口自己的路径，再走到与 outside 同级的上一层为止，没有碰 outside
+        #expect(trace.places.count == fake.home.path.split(separator: "/").count * 2 + 2)
+    }
+
+    /// 启动目录本身用 Git 管理，不影响清理；`.git` 是链接时说不清
+    @Test func launcherDirectoryMayBeRepository() async throws {
+        try fake.file(".npm/_cacache/x")
+        try fake.file(".local/bin/.git/HEAD")
+        #expect(try await fake.scanner().scan("npm-cacache")["_cacache"]?.state == .ready)
+        try fake.link(".grok/bin/.git", to: "/bin/ls")
+        #expect(try await fake.scanner().scan("npm-cacache")["_cacache"]?.codes == [.launchersUnreadable])
     }
 
     /// 入口读不全时，漏掉的那个可能指向任何一条规则里的内容

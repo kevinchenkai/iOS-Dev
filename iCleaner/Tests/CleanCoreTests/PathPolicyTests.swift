@@ -77,7 +77,28 @@ import Testing
         ("Library", false), ("Library/Keychains", true), ("library/keychains/x", true), (".ssh/pin", true), ("Work", true),
         (".local/share/.git", true), (".local/share/.gi\u{200B}t", true), (".codex/bin/x", false), (".sshx", false),
     ]) func offLimits(_ path: String, expected: Bool) {
-        let parts = path.split(separator: "/").map(String.init)
-        #expect(PathPolicy.isOffLimits(parts, name: parts.last!) == expected)
+        #expect(PathPolicy.isOffLimits(inHome: path.split(separator: "/").map(String.init)) == expected)
+    }
+
+    /// 主目录之外只有几处能读，其他地方碰都不碰。写法不完全一致也不行
+    @Test(arguments: [
+        ("/usr/local/bin/x", true), ("/opt", true), ("/opt/homebrew/Cellar/x", true), ("/Applications/A.app", true), ("/System/Library/x", true),
+        ("/Volumes/Disk/x", false), ("/opt/other", false), ("/Users/Shared/x", false), ("/private/tmp/x", false), ("/System/Volumes/Data/x", false),
+        ("/Applications\u{200B}/x", false), ("/usr/local/.git", false),
+    ]) func readableOutsideHome(_ path: String, expected: Bool) throws {
+        let fake = try FakeHome()
+        #expect(PathPolicy.isReadable(outsideHome: path.split(separator: "/").map(String.init), home: fake.home) == expected)
+    }
+
+    @Test func pathToHomeIsReadable() throws {
+        let fake = try FakeHome()
+        let home = fake.home.path.split(separator: "/").map(String.init)
+        for count in 1...home.count { #expect(PathPolicy.isReadable(outsideHome: Array(home.prefix(count)), home: fake.home)) }
+        #expect(!PathPolicy.isReadable(outsideHome: home.dropLast() + ["outside"], home: fake.home))
+    }
+
+    /// 每条规则的位置都不能在禁区里
+    @Test func noRuleIsOffLimits() {
+        #expect(RuleCatalog.all.allSatisfy { !PathPolicy.isOffLimits(inHome: $0.root.components) })
     }
 }

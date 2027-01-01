@@ -23,6 +23,11 @@ PATTERN="$PATTERN|O_(WRONLY|RDWR|CREAT|TRUNC|APPEND)|forWriting|forUpdating"
 WRITE='\.write\('
 STANDARD='FileHandle\.standard(Output|Error)\.write\('
 
+# 直接用路径读文件系统的调用，只允许出现在这几个文件里：它们负责先查禁区再访问
+READ="(^|[^[:alnum:]_.])(l?stat|fstat(at)?|open(at)?|readlink(at)?|f?access(at)?|realpath|f?d?opendir|getattrlist(at)?|getxattr)\\("
+READ="$READ|Darwin\\.(l?stat|open|readlink|access|realpath|opendir)$E|(Data|String|FileHandle)\\((contentsOf|forReading)|${B}FileManager$E"
+READERS='DirectoryHandle.swift LinkTrace.swift'
+
 # 打印有问题的行。0 = 有问题，1 = 没有，其他 = 出错
 violations() {
     local found status=0 written
@@ -33,7 +38,12 @@ violations() {
     [ $status -le 1 ] || return 2
     # 只抵消标准输出那一次调用，同一行里的其他写入照样拦
     written="$(printf '%s\n' "$written" | sed -E "s/$STANDARD//g" | grep -E "$WRITE" || true)"
-    found="$(printf '%s\n%s\n' "$found" "$written" | grep . | sort -u || true)"
+    local excluded=() name read
+    for name in $READERS; do excluded+=("--exclude=$name"); done
+    status=0
+    read="$(grep -rnE "${excluded[@]}" "$READ" "$1")" || status=$?
+    [ $status -le 1 ] || return 2
+    found="$(printf '%s\n%s\n%s\n' "$found" "$written" "$read" | grep . | sort -u || true)"
     [ -n "$found" ] || return 1
     printf '%s\n' "$found"
 }
@@ -54,18 +64,19 @@ for text in 'try fm.removeItem(at: u)' 'unlink(p)' 'Darwin.unlink(p)' 'let f = D
     'FileHandle.standardOutput.write(d); try d.write(to: u)' 'rename(a, b)' 'let r = Darwin.rename' 'let move = rename' 'run(rename, a)' \
     'open(p, O_RDWR)' 'fopen(path, "w")' 'Darwin.write(fd, p, n)' 'write(fd, p, n)' 'Darwin.chown(p, u, g)' \
     'FileHandle(forWritingTo: url)' 'try data.write(to: url)' $'try data.write(\n    to: url)' 'handle.write(data)' \
+    'lstat(p, &st)' 'Darwin.open(p, O_RDONLY)' 'realpath(p, nil)' 'try Data(contentsOf: u)' 'FileManager.default.fileExists(atPath: p)' \
     'NSWorkspace.shared.recycle([u])' 'try fm.trashItem(at: u, resultingItemURL: nil)'; do
     expect 0 "$text"
 done
 for text in '.font(.system(size: 4))' 'case unlinkedBundle' 'RunningProcess(id: 1)' 'set.remove(x)' 'case isSymlink(String)' 'case directory, symlink, other' 'files[1] = link' \
-    'struct ProcessSnapshot' 'FileHandle.standardError.write(data)' 'var link = links.files[1]' 'link.seen += 1'; do
+    'list.append(contentsOf: x)' 'DirectoryHandle.open(absolutePath: p)' 'openWindow(id: x)' 'struct ProcessSnapshot' 'FileHandle.standardError.write(data)' 'var link = links.files[1]' 'link.seen += 1'; do
     expect 1 "$text"
 done
 
 status=0
 violations Sources || status=$?
 case $status in
-    1) echo "静态检查通过：源码里没有修改文件的 API" ;;
+    1) echo "静态检查通过：没有修改文件的 API，底层读取只在指定文件里" ;;
     0) echo "静态检查失败：上面的代码用了禁止的 API（见 AGENTS.md）" >&2; exit 1 ;;
     *) echo "静态检查失败：读取源码出错" >&2; exit 1 ;;
 esac

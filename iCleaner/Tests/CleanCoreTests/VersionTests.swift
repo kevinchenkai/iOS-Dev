@@ -4,7 +4,7 @@ import Testing
 
 @Suite struct VersionTests {
     @Test func comparesNumerically() throws {
-        let ascending = ["2.1.99", "2.1.100-alpha", "2.1.100-beta.2", "2.1.100-beta.10", "2.1.100-rc.1", "2.1.100", "2.9.0", "2.10.0"]
+        let ascending = ["2.1.99", "2.1.100-alpha", "2.1.100-beta.2", "2.1.100-beta.10", "2.1.100-rc.1", "2.1.100-rc2", "2.1.100-rc10", "2.1.100", "2.9.0", "2.10.0"]
         let versions = try ascending.map { try #require(ToolVersion.semantic($0)) }
         for (a, b) in zip(versions, versions.dropFirst()) {
             #expect(a.compare(b) == .orderedAscending)
@@ -47,7 +47,7 @@ import Testing
 
     @Test(arguments: ["", "2.1", "2.1.x", "v2.1.3", "2.1.3.4", "2.1.-3", "2.1.3-", "2.1.3-a b", "latest", "99999999999999999999.1.1",
         // 前导零和随意的后缀都不是工具自己的写法，可能是用户留的
-        "2.01.3", "02.1.3", "2.1.3-backup", "2.1.3-copy.1", "2.1.3-beta.x", "２.1.3"])
+        "2.01.3", "02.1.3", "2.1.3-backup", "2.1.3-copy.1", "2.1.3-beta.x", "２.1.3", "2.1.3-beta.01", "2.1.3-rc02", "2.1.3-beta.1.00"])
     func rejectsBadSemantic(_ name: String) { #expect(ToolVersion.semantic(name) == nil) }
 
     @Test(arguments: ["2026.10.16", "2026.10.16-", "2026.10.16-xyz", "1.2.3-abc", ".2026.10.16-abc", "2026.10.16-abc-def", "2026.99.99-dead", "2026.02.29-abc", "2026.1.5-abc", "2026.10.16--abc",

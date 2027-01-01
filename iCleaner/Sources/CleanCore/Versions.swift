@@ -15,11 +15,11 @@ struct ToolVersion: Hashable, Sendable {
         guard let numbers = numbers(parts[0]), numbers.count == 3 else { return nil }
         guard parts.count == 2 else { return ToolVersion(numbers: numbers) }
         let labels = parts[1].split(separator: ".", omittingEmptySubsequences: false)
-        func isNumeric(_ text: Substring) -> Bool { text.allSatisfy { $0.isASCII && $0.isNumber } }
-        let name = labels[0].prefix { $0.isASCII && $0.isLetter }
-        guard prereleaseNames.contains(name), isNumeric(labels[0].dropFirst(name.count)),
-              labels.dropFirst().allSatisfy({ !$0.isEmpty && isNumeric($0) }) else { return nil }
-        return ToolVersion(numbers: numbers, prerelease: labels.map(String.init))
+        let name = labels[0].prefix { $0.isASCII && $0.isLetter }, attached = labels[0].dropFirst(name.count)
+        // `rc10` 拆成 `rc` 和 `10`，否则按文字比较会排在 `rc2` 前面
+        let digits = (attached.isEmpty ? [] : [attached]) + labels.dropFirst()
+        guard prereleaseNames.contains(name), digits.allSatisfy({ number($0) != nil }) else { return nil }
+        return ToolVersion(numbers: numbers, prerelease: ([name] + digits).map(String.init))
     }
 
     /// cursor-agent：`2026.10.16-e3cb207`。哈希没有先后含义，只比较日期。
@@ -38,12 +38,14 @@ struct ToolVersion: Hashable, Sendable {
         return ToolVersion(numbers: numbers.count == 2 ? numbers + [0] : numbers)
     }
 
+    private static func number(_ text: Substring, allowsLeadingZeros: Bool = false) -> Int? {
+        guard !text.isEmpty, text.allSatisfy({ $0.isASCII && $0.isNumber }), allowsLeadingZeros || text == "0" || text.first != "0" else { return nil }
+        return Int(text)
+    }
+
     private static func numbers(_ text: Substring, allowsLeadingZeros: Bool = false) -> [Int]? {
         let parts = text.split(separator: ".", omittingEmptySubsequences: false)
-        let values = parts.compactMap { part -> Int? in
-            guard !part.isEmpty, part.allSatisfy({ $0.isASCII && $0.isNumber }), allowsLeadingZeros || part == "0" || part.first != "0" else { return nil }
-            return Int(part)
-        }
+        let values = parts.compactMap { number($0, allowsLeadingZeros: allowsLeadingZeros) }
         return values.count == parts.count ? values : nil
     }
 
@@ -66,8 +68,8 @@ struct ToolVersion: Hashable, Sendable {
 
 /// 启动入口：`~/.local/bin` 等目录里的链接各自指向哪里
 struct LauncherIndex {
-    /// 各个入口最终启动的程序。判断“当前版本”只看它，只是路过某个版本目录不算。
-    private(set) var programs: Set<FileID> = []
+    /// 各个入口最终启动的程序，以及它相对主目录的位置。判断“当前版本”只看它，只是路过某个版本目录不算。
+    private var programs: [(id: FileID, path: RelativePath?)] = []
     /// 正常入口经过的每一处，相对主目录。路过的也不能清，否则入口会断。
     private var passed: [RelativePath] = []
     /// 断开的、或指向的东西不能启动的入口，经过的每一处
@@ -80,14 +82,17 @@ struct LauncherIndex {
             let label = directory.hasPrefix(home.path + "/") ? "~" + directory.dropFirst(home.path.count) : directory
             do {
                 let handle = try DirectoryHandle.open(absolutePath: directory)
-                for name in try handle.entryNames() where try handle.metadata(name).kind == .symlink {
+                for (name, listed) in try handle.entries() {
+                    // 有人用 Git 管理自己的脚本目录。`.git` 目录不是启动入口，也不能进去看
+                    if PathPolicy.isForbiddenName(name), listed == .directory || listed == .file { continue }
+                    guard try handle.metadata(name).kind == .symlink else { continue }
                     let trace = LinkTrace(path: handle.path + "/" + name, home: home)
                     let places = try trace.places.compactMap { place in
                         try place.inHome.map { try RelativePath($0) }
                     }
                     switch trace.end {
                     case .program(let id):
-                        programs.insert(id)
+                        programs.append((id, try trace.endInHome.map { try RelativePath($0) }))
                         passed += places
                     case .other, .broken: broken += places
                     case .unknown: problem = problem ?? label + "/" + name
@@ -100,6 +105,13 @@ struct LauncherIndex {
                 problem = problem ?? label
             }
         }
+    }
+
+    func launches(_ program: FileID) -> Bool { programs.contains { $0.id == program } }
+
+    /// 位于 `root` 之内、有入口在启动的程序
+    func programs(inside root: RelativePath) -> [FileID] {
+        programs.filter { $0.path.map { Self.isInside($0, root) } ?? false }.map(\.id)
     }
 
     /// `root` 之内有没有断开的入口。有的话说不清用户平时启动的是哪个版本。
@@ -141,7 +153,7 @@ struct GradleProjects {
         for (name, listed) in try directory.entries() {
             // 只跳过这两种。隐藏目录不能跳过，工作树常放在 `.worktrees`、`.claude/worktrees` 里。
             if name.lowercased() == "node_modules" { continue }
-            if PathPolicy().isForbiddenName(name) {
+            if PathPolicy.isForbiddenName(name) {
                 // 看着像 `.git` 但不是，既不能进去，也说不清里面有没有项目
                 if name.lowercased() != ".git" { isComplete = false }
                 continue

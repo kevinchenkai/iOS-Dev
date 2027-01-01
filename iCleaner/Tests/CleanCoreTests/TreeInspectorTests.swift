@@ -158,6 +158,32 @@ import Testing
         #expect(try !fake.inspect("dir").entries.contains { $0.path.hasSuffix("config") })
     }
 
+    /// `.git` 连元数据都不读：不管是什么类型、在不在，都在访问之前就拒绝
+    @Test(arguments: ["file", "directory", "link", "missing"], [".git", ".GIT", ".gi\u{200B}t"]) func gitIsNeverTouched(_ kind: String, name: String) throws {
+        try fake.file("dir/a")
+        switch kind {
+        case "file": try fake.file("dir/\(name)", bytes: 1367)
+        case "directory": try fake.file("dir/\(name)/HEAD")
+        case "link": try fake.link("dir/\(name)", to: "a")
+        default: break
+        }
+        let handle = try fake.home.handle.openChild("dir")
+        let refused = FileSystemError.offLimits(handle.path + "/" + name)
+        #expect(throws: refused) { try handle.metadata(name) }
+        #expect(throws: refused) { try handle.openChild(name) }
+        #expect(throws: refused) { try handle.readLink(name) }
+        #expect(throws: refused) { try handle.readFile(name) }
+        #expect(throws: refused) { try handle.program(name) }
+        #expect(throws: FileSystemError.self) { try DirectoryHandle.open(absolutePath: handle.path + "/" + name) }
+        #expect(LinkTrace(path: handle.path + "/" + name, home: fake.home).end == .unknown)
+
+        // 清单里也没有它的大小和其他信息
+        let manifest = try fake.inspect("dir")
+        #expect(manifest.entries.map(\.path) == ["", "a"])
+        #expect(manifest.issues == (kind == "missing" ? [] : [BlockReason(.protectedInside, name)]))
+        #expect(manifest.isComplete == (kind == "missing"))
+    }
+
     @Test func unreadableSubtreeIsReportedNotZero() throws {
         try fake.file("c/secret/file")
         chmod(fake.path("c/secret"), 0)

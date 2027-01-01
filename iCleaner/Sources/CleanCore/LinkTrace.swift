@@ -10,7 +10,7 @@ struct LinkTrace {
         /// 走到了，但不是当前用户能启动的程序
         case other
         case broken
-        /// 说不清通向哪里：读不出来、层数过多，或者要穿过禁区
+        /// 说不清通向哪里：读不出来、层数过多，或者要经过不能访问的位置
         case unknown
     }
 
@@ -35,8 +35,9 @@ struct LinkTrace {
             }
             // 按身份认出主目录，换一种写法（例如 `/System/Volumes/Data/…`）也绕不过下面的检查
             let inHome = current.lastIndex { $0.id == home.handle.node.id }.map { current[($0 + 1)...].map(\.name) + [part] }
-            // 先查禁区再访问
-            guard !PathPolicy.isOffLimits(inHome ?? [], name: part) else {
+            // 先检查再访问
+            let isAllowed = if let inHome { !PathPolicy.isOffLimits(inHome: inHome) } else { PathPolicy.isReadable(outsideHome: current.map(\.name) + [part], home: home) }
+            guard isAllowed else {
                 end = .unknown
                 return
             }
@@ -70,6 +71,9 @@ struct LinkTrace {
             if stat(path, &st) != 0 || FileNode(st).id != id { end = .broken }
         }
     }
+
+    /// 终点相对主目录的位置；在主目录之外为 nil
+    var endInHome: [String]? { places.last?.inHome }
 
     /// 倒序，方便从末尾取下一段
     private static func components(_ path: String) -> [String] {

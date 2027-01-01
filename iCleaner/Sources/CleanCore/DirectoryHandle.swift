@@ -7,6 +7,8 @@ public enum FileSystemError: Error, Equatable {
     case isSymlink(String)
     case notDirectory(String)
     case crossesVolume(String)
+    /// 在禁区里，没有访问
+    case offLimits(String)
     /// 读取元数据之后、打开之前被换成了别的对象，或遍历期间有变动
     case changed(String)
     case unreadableName(String)
@@ -47,16 +49,24 @@ public final class DirectoryHandle: Sendable {
 
     /// 打开绝对路径。路径中任何一级是链接都会失败，调用方要先传入真实路径。
     public static func open(absolutePath path: String) throws -> DirectoryHandle {
+        guard !path.split(separator: "/").contains(where: { PathPolicy.isForbiddenName(String($0)) }) else { throw FileSystemError.offLimits(path) }
         let fd = Darwin.open(path, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW_ANY)
         guard fd >= 0 else { throw FileSystemError.current(path) }
         return try DirectoryHandle(descriptor: fd, path: path)
     }
 
+    /// 按名称访问子项之前都要先过这一关，返回子项的完整路径。`.git` 在任何位置都不碰，连元数据也不读。
+    private func check(_ name: String) throws -> String {
+        guard RelativePath.isValid(name) else { throw PathError.invalidComponent(name) }
+        let childPath = path + "/" + name
+        guard !PathPolicy.isForbiddenName(name) else { throw FileSystemError.offLimits(childPath) }
+        return childPath
+    }
+
     /// 打开直属子目录。是链接、不是目录或在另一个卷上都会失败。
     /// - Parameter expected: 之前读到的元数据；打开的若不是同一个对象则失败
     public func openChild(_ name: String, expecting expected: FileNode? = nil) throws -> DirectoryHandle {
-        guard RelativePath.isValid(name) else { throw PathError.invalidComponent(name) }
-        let childPath = path + "/" + name
+        let childPath = try check(name)
         let fd = openat(descriptor, name, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW)
         guard fd >= 0 else {
             let error = FileSystemError.current(childPath)
@@ -88,22 +98,18 @@ public final class DirectoryHandle: Sendable {
 
     /// 读取直属子项的元数据，不跟随链接
     public func metadata(_ name: String) throws -> FileNode {
-        guard RelativePath.isValid(name) else { throw PathError.invalidComponent(name) }
+        let childPath = try check(name)
         var st = stat()
-        guard fstatat(descriptor, name, &st, AT_SYMLINK_NOFOLLOW) == 0 else {
-            throw FileSystemError.current(path + "/" + name)
-        }
+        guard fstatat(descriptor, name, &st, AT_SYMLINK_NOFOLLOW) == 0 else { throw FileSystemError.current(childPath) }
         return FileNode(st)
     }
 
     public func readLink(_ name: String) throws -> String {
-        guard RelativePath.isValid(name) else { throw PathError.invalidComponent(name) }
+        let childPath = try check(name)
         var buffer = [UInt8](repeating: 0, count: Int(PATH_MAX) + 1)
         let length = readlinkat(descriptor, name, &buffer, buffer.count - 1)
-        guard length >= 0 else { throw FileSystemError.current(path + "/" + name) }
-        guard let target = String(validating: buffer.prefix(length), as: UTF8.self) else {
-            throw FileSystemError.unreadableName(path + "/" + name)
-        }
+        guard length >= 0 else { throw FileSystemError.current(childPath) }
+        guard let target = String(validating: buffer.prefix(length), as: UTF8.self) else { throw FileSystemError.unreadableName(childPath) }
         return target
     }
 
@@ -161,8 +167,7 @@ public final class DirectoryHandle: Sendable {
     /// 读取一个小文件的全部内容，不跟随链接；不是普通文件、不属于当前用户或超过上限都算失败。
     /// 只用来读 iCleaner 自己的配置和项目的 Gradle 配置。
     func readFile(_ name: String, limit: Int = 64 * 1024) throws -> Data {
-        guard RelativePath.isValid(name) else { throw PathError.invalidComponent(name) }
-        let filePath = path + "/" + name
+        let filePath = try check(name)
         let fd = openat(descriptor, name, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK)
         guard fd >= 0 else { throw FileSystemError.current(filePath) }
         let file = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
@@ -180,6 +185,7 @@ public final class DirectoryHandle: Sendable {
     /// 文件独占的字节数：不含与其他克隆共享的块，也就是删掉后真正能腾出的空间。
     /// 文件系统不支持时返回 nil。
     func privateBytes(_ name: String) -> Int64? {
+        guard (try? check(name)) != nil else { return nil }
         var request = attrlist()
         request.bitmapcount = u_short(ATTR_BIT_MAP_COUNT)
         request.forkattr = attrgroup_t(ATTR_CMNEXT_PRIVATESIZE)

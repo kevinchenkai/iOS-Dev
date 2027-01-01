@@ -67,6 +67,12 @@ Chrome 自己的 `component_crx_cache`、`extensions_crx_cache` 和 `com.google.
 - `Library` 下：`Keychains`、`Mobile Documents`、`CloudStorage`、`Photos`、`Messages`、`Mail`、`Cookies`、`Preferences`、`Containers`、`Group Containers`、`Application Support/MobileSync`、`Application Support/iCleaner`。
 - 任何位置名为 `.git` 的文件或目录；候选项内部含有它时，整组跳过。
 
+禁区连元数据也不读，只有这几处例外，都只读：
+
+- `~/Work`：查找 `gradle-wrapper.properties`。
+- `~/Library/Application Support/iCleaner`：读 iCleaner 自己的配置。
+- 主目录之外，为了弄清启动入口指向哪里，可以读 `/Applications`、`/Library`、`/System/Library`、`/usr`、`/bin`、`/sbin`、`/opt/homebrew` 以及通往它们和主目录的上级目录的元数据。外置磁盘、别的用户、临时目录等一律不碰；入口要经过那里时，第 1 到 3 档全部不清。
+
 判断顺序：**禁区 → 保留名单 → 规则**。比较路径时忽略大小写并统一 Unicode 写法。候选项是禁区或保留项的上级目录时同样拒绝。
 
 ## 4. 技术方案
