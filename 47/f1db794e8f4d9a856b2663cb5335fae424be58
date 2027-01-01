@@ -1,0 +1,85 @@
+iCleaner/Sources/CleanCore/FileChanges.swift
+  s_5e3184ae8f2fa5::t_60ea4b46615f08 167-177
+iCleaner/Sources/iCleaner/ICleanerApp.swift
+  s_5e3184ae8f2fa5::t_60ea4b46615f08 10,18,40,42,45
+iCleaner/Sources/iCleaner/HistoryView.swift
+  s_5e3184ae8f2fa5::t_f2f7dfc4001e66 25
+  s_5e3184ae8f2fa5::t_7efe4d780b3807 41-46
+  s_5e3184ae8f2fa5::t_bda1f79a007b6b 72
+  s_5e3184ae8f2fa5::t_60ea4b46615f08 6,10,12-13,15-16,18,23,73-74,77,85-90,97-100,104,106-108,110-118,120-121
+  s_5e3184ae8f2fa5::t_64a5fbf1ccd4cf 47-48
+iCleaner/Sources/iCleaner/ConfirmSheet.swift
+  s_5e3184ae8f2fa5::t_60ea4b46615f08 8,61-63,88-95,105,130,134,138-141,150-155,172,179-194,204,213-219,224,226
+iCleaner/scripts/check-readonly.sh
+  s_5e3184ae8f2fa5::t_60ea4b46615f08 45,50,149-151
+iCleaner/Sources/CleanCore/CleanExecutor.swift
+  s_5e3184ae8f2fa5::t_60ea4b46615f08 418,502-506
+  s_5e3184ae8f2fa5::t_f2f7dfc4001e66 31-32,124-126,128-129,164,182-187,247,251,268-269,279,313,318-319,448,489-490,529
+  s_5e3184ae8f2fa5::t_dd5bca6c626008 507
+iCleaner/docs/reviews/M3-review2-codex-20270101.md
+  s_dadb89a30f1039::t_c46c4bae234f56 1-106
+iCleaner/Sources/iCleaner/HistoryModel.swift
+  s_5e3184ae8f2fa5::t_60ea4b46615f08 1-64
+iCleaner/docs/junk-cleaner-execution-plan-claude-20270101.md
+  s_5e3184ae8f2fa5::t_49bf44ab594af4 3,140-141,144
+iCleaner/Sources/CleanCore/AuditLog.swift
+  s_5e3184ae8f2fa5::t_f2f7dfc4001e66 151,182-184,195-204,207-211,225-227,316-318
+  s_5e3184ae8f2fa5::t_60ea4b46615f08 155-156,224
+iCleaner/docs/reviews/M3-request3-20270101.md
+  s_5e3184ae8f2fa5::t_567f2a021fbb2c 1-24
+iCleaner/AGENTS.md
+  s_5e3184ae8f2fa5::t_49bf44ab594af4 27-29,78
+iCleaner/Sources/CleanCore/AppFolder.swift
+  s_5e3184ae8f2fa5::t_f2f7dfc4001e66 44-45,49,71-76,80
+iCleaner/Sources/iCleaner/ScanModel.swift
+  s_5e3184ae8f2fa5::t_60ea4b46615f08 52,54,56-70,75-78
+  s_5e3184ae8f2fa5::t_3dc405937cc976 79-80
+iCleaner/Sources/CleanCore/TreeInspector.swift
+  s_5e3184ae8f2fa5::t_f2f7dfc4001e66 90-93,95
+iCleaner/Tests/CleanCoreTests/CleanExecutorTests.swift
+  s_5e3184ae8f2fa5::t_eb375a67190019 903,905-906
+  s_5e3184ae8f2fa5::t_f2f7dfc4001e66 366,384-433,665-760,937
+  s_5e3184ae8f2fa5::t_60ea4b46615f08 301,657,761,992-1003,1005-1019
+  s_5e3184ae8f2fa5::t_bda1f79a007b6b 1004
+  s_5e3184ae8f2fa5::t_62cabed0fb6d1c 762,1020
+iCleaner/Sources/iCleaner/CleanModel.swift
+  s_5e3184ae8f2fa5::t_60ea4b46615f08 27-29,58,73,99-100,108-110,141-142
+  s_5e3184ae8f2fa5::t_be9fd1a83bcdb1 143
+iCleaner/docs/reviews/M3-response2-claude-20270101.md
+  s_5e3184ae8f2fa5::t_567f2a021fbb2c 1-44,46-55
+  s_5e3184ae8f2fa5::t_b8570e7e2002f4 45
+iCleaner/docs/reviews/M3-review2-neon-20270101.md
+  s_cf7160ae3d1d91::t_0f0742c559f1a3 1-110
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.4.2",
+  "base_commit_sha": "47f1db794e8f4d9a856b2663cb5335fae424be58",
+  "prompts": {},
+  "sessions": {
+    "s_5e3184ae8f2fa5": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "bb58a765-e7e1-47e9-bdd8-ac01b3b72a40",
+        "model": "unknown"
+      },
+      "human_author": "Kevin <1811635+kevinchenkai@users.noreply.github.com>"
+    },
+    "s_cf7160ae3d1d91": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "9c5aee15-46ea-4b17-85fd-cb74ddfc3ab7",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Kevin <1811635+kevinchenkai@users.noreply.github.com>"
+    },
+    "s_dadb89a30f1039": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2d151-d1e4-7380-bc27-82f860e12478",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "Kevin <1811635+kevinchenkai@users.noreply.github.com>"
+    }
+  }
+}
