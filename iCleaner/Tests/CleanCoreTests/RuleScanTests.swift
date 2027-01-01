@@ -11,7 +11,7 @@ import Testing
 
     private func install(_ version: String, bundle: String? = nil) throws {
         let bundle = bundle ?? "\(version)@abc.def"
-        try fake.file("\(Self.root)/bundles/\(bundle)/claude.app/Contents/MacOS/claude", bytes: 20_000)
+        try fake.program("\(Self.root)/bundles/\(bundle)/claude.app/Contents/MacOS/claude", bytes: 20_000)
         try fake.link("\(Self.root)/\(version)", to: "bundles/\(bundle)/claude.app/Contents/MacOS/claude")
     }
 
@@ -132,6 +132,31 @@ import Testing
         #expect(try await fake.scanner().scan(Self.rule).reasons.map(\.code) == [.currentVersionUnknown])
     }
 
+    /// 别名绕到别处再指回来，也算在用
+    @Test func aliasThroughAnotherDirectoryIsCounted() async throws {
+        for version in ["2.1.1", "2.1.2", "2.1.3"] { try install(version) }
+        try launch("2.1.3")
+        try fake.link(".local/share/claude/pinned", to: "versions/2.1.1")
+        try fake.link("\(Self.root)/pinned", to: "../pinned")
+        #expect(try await fake.scanner().scan(Self.rule)["2.1.1"]?.codes == [.sharedBundle])
+    }
+
+    @Test func linkInsideBundlesIsCounted() async throws {
+        for version in ["2.1.1", "2.1.2", "2.1.3"] { try install(version) }
+        try launch("2.1.3")
+        try fake.link("\(Self.root)/bundles/alias", to: "2.1.1@abc.def")
+        #expect(try await fake.scanner().scan(Self.rule)["2.1.1"]?.codes == [.sharedBundle])
+    }
+
+    @Test func versionWithoutExecutePermissionIsIncomplete() async throws {
+        for version in ["2.1.1", "2.1.2", "2.1.3"] { try install(version) }
+        try launch("2.1.3")
+        chmod(fake.path("\(Self.root)/bundles/2.1.2@abc.def/claude.app/Contents/MacOS/claude"), 0o644)
+        let result = try await fake.scanner().scan(Self.rule)
+        #expect(result["2.1.2"]?.codes == [.incompleteInstall])
+        #expect(result["2.1.1"]?.codes == [.latestVersion])
+    }
+
     @Test func scriptInsideVersionCountsAsRunning() async throws {
         for version in ["2.1.1", "2.1.2", "2.1.3"] { try install(version) }
         try launch("2.1.3")
@@ -140,7 +165,7 @@ import Testing
     }
 
     @Test func oldSingleFileLayout() async throws {
-        try fake.file("\(Self.root)/1.0.1", bytes: 8192)
+        try fake.program("\(Self.root)/1.0.1", bytes: 8192)
         for version in ["2.1.1", "2.1.2"] { try install(version) }
         try launch("2.1.2")
         let item = try #require(try await fake.scanner().scan(Self.rule)["1.0.1"])
@@ -167,7 +192,7 @@ import Testing
     init() throws {
         fake = try FakeHome()
         for version in ["2026.10.01-aaa", "2026.10.16-bbb", "2026.11.01-ccc"] {
-            try fake.file("\(Self.root)/\(version)/cursor-agent")
+            try fake.program("\(Self.root)/\(version)/cursor-agent")
         }
         try fake.file("\(Self.root)/.2026.12.15-ddd/index.js")
         for name in ["agent", "cursor-agent"] {
@@ -183,7 +208,7 @@ import Testing
     }
 
     @Test func completeHiddenVersionIsNotLeftover() async throws {
-        try fake.file("\(Self.root)/.2026.12.16-eee/cursor-agent")
+        try fake.program("\(Self.root)/.2026.12.16-eee/cursor-agent")
         #expect(try await fake.scanner().scan(Self.rule)[".2026.12.16-eee"]?.codes == [.unrecognizedName])
     }
 
@@ -194,8 +219,44 @@ import Testing
 
     /// 哈希看不出先后，同一天的都留着
     @Test func sameDayVersionIsKept() async throws {
-        try fake.file("\(Self.root)/2026.10.16-000/cursor-agent")
+        try fake.program("\(Self.root)/2026.10.16-000/cursor-agent")
         #expect(try await fake.scanner().scan(Self.rule)["2026.10.16-000"]?.codes == [.sameDateAsCurrent])
+    }
+
+    /// 两个入口各用一个版本时，比最旧那个新的都留着
+    @Test func everyLauncherCountsWhenComparingDates() async throws {
+        try fake.program("\(Self.root)/2026.10.16-000/cursor-agent")
+        try fake.program("\(Self.root)/2026.10.20-abc/cursor-agent")
+        try fake.link(".local/bin/newer", to: fake.path("\(Self.root)/2026.11.01-ccc/cursor-agent"))
+        let result = try await fake.scanner().scan(Self.rule)
+        #expect(result["2026.10.16-000"]?.codes == [.sameDateAsCurrent])
+        #expect(result["2026.10.20-abc"]?.codes == [.newerThanCurrent])
+        #expect(result.names(.ready) == ["2026.10.01-aaa", ".2026.12.15-ddd"])
+    }
+
+    /// 版本目录是好的，但入口指的文件不存在或不能启动
+    @Test(arguments: ["missing", "index.js", ""]) func brokenLauncherBlocksRule(_ file: String) async throws {
+        try fake.file("\(Self.root)/2026.10.16-bbb/index.js")
+        try fake.link(".local/bin/other", to: fake.path("\(Self.root)/2026.10.16-bbb/\(file)"))
+        let result = try await fake.scanner().scan(Self.rule)
+        #expect(result.reasons.map(\.code) == [.currentVersionUnknown])
+        #expect(result.names(.ready).isEmpty)
+    }
+
+    @Test func brokenLauncherIsFoundThroughSeveralLinks() async throws {
+        try fake.link("opt/x", to: fake.path("\(Self.root)/2026.10.01-aaa/gone"))
+        try fake.link(".local/bin/other", to: "../../opt/x")
+        #expect(try await fake.scanner().scan(Self.rule).reasons.map(\.code) == [.currentVersionUnknown])
+    }
+
+    /// 启动文件有，但是空的或者是链接，不能当作“没下载完”
+    @Test func oddHiddenVersionIsNotLeftover() async throws {
+        try fake.file("\(Self.root)/.2026.12.16-eee/cursor-agent", bytes: 0)
+        try fake.program("\(Self.root)/.2026.12.17-fff/real")
+        try fake.link("\(Self.root)/.2026.12.17-fff/cursor-agent", to: "real")
+        let result = try await fake.scanner().scan(Self.rule)
+        #expect(result[".2026.12.16-eee"]?.codes == [.incompleteInstall])
+        #expect(result[".2026.12.17-fff"]?.codes == [.incompleteInstall])
     }
 
     @Test func versionWithoutProgramIsNotClassified() async throws {
@@ -298,6 +359,9 @@ import Testing
         (["node", "--no-warnings", "--max-old-space-size=4096", "/x/npm-cli.js", "ci"], 60, true),
         (["node", "/x/npm-cli.js", "install", "run"], 60, true),
         (["npm install run"], 60, true),
+        // 选项的值恰好叫 run，不能当成长期服务
+        (["node", "/x/npm-cli.js", "--workspace", "run", "install"], 60, true),
+        (["npm --workspace run install"], 60, true),
         (["node", "server.js"], 0, false),
         (["node", "/x/npm-notes/index.js"], 0, false),
     ] as [([String], Double, Bool)])
@@ -318,6 +382,20 @@ import Testing
     ] as [(ToolSignature, String, [String], Bool)])
     func toolSignatures(_ tool: ToolSignature, path: String, arguments: [String], busy: Bool) {
         #expect(tool.matches(RunningProcess(id: 1, path: path, arguments: arguments), now: Date()) == busy)
+    }
+
+    /// 参数里的相对路径、`--选项=路径`，以及当前目录，都算在用
+    @Test(arguments: [
+        ([".npm/_npx/0123456789abcdef/x.js"], ""),
+        (["../_npx/0123456789abcdef/x.js"], "/.npm/_cacache"),
+        (["--require=./0123456789ABCDEF/x.js"], "/.npm/_npx"),
+        (["x.js"], "/.npm/_npx/0123456789abcdef"),
+    ]) func relativePathsCountAsRunning(_ arguments: [String], directory: String) async throws {
+        try fake.file(".npm/_npx/0123456789abcdef/x.js")
+        let node = RunningProcess(id: 8, path: "/opt/homebrew/bin/node", arguments: ["node"] + arguments, workingDirectory: fake.home.path + directory)
+        #expect(try await fake.scanner(processes: [node]).scan("npx-cache")["0123456789abcdef"]?.codes == [.inUse])
+        let elsewhere = RunningProcess(id: 8, path: "/opt/homebrew/bin/node", arguments: ["node", "x.js"], workingDirectory: fake.home.path)
+        #expect(try await fake.scanner(processes: [elsewhere]).scan("npx-cache")["0123456789abcdef"]?.state == .ready)
     }
 
     @Test func toolUsageBlocksItemWithoutLeakingArguments() async throws {

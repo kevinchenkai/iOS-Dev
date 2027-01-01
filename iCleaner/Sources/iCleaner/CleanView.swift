@@ -130,6 +130,7 @@ private struct RuleRow: View {
         case .readable:
             if result.rule.tier == .viewOnly {
                 let isComplete = result.items.allSatisfy(\.isSizeComplete)
+                if result.items.allSatisfy(\.manifests.isEmpty) { return result.items.flatMap(\.reasons).first?.message ?? "无法读取" }
                 return (isComplete ? "占用 " : "至少占用 ") + result.items.reduce(0) { $0 + $1.allocatedBytes }.formattedSize
             }
             // 整条规则被拦下时直接说原因，不用展开才看得到
@@ -197,6 +198,12 @@ private struct ItemRow: View {
                         .lineLimit(1)
                         .truncationMode(.middle)
                         .help(path.displayPath)
+                }
+                // 更新包、缓存多久没动过，是决定要不要清的重要依据
+                if tier == .yourCall, let date = item.latestChange {
+                    Text("最近变动：\(date.formatted(date: .abbreviated, time: .omitted))")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
                 }
                 if !item.reasons.isEmpty {
                     Text(item.reasons.map(\.message).joined(separator: "；"))

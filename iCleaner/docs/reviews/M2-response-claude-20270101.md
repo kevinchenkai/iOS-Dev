@@ -18,7 +18,7 @@
 | H8 元数据与打开的目录没有绑定 | 已修复。打开后与之前读到的元数据整体比对，遍历完再核对一次目录 | `replacedDirectoryIsNotEntered`、`changeDuringListingIsNoticed` |
 | H9 复核后没有保留句柄 | M2 部分已修复：清单增加各级上级目录的身份，复核时一并比对；复核重新读取进程、启动入口和配置。共享句柄和逐组刷新属于 M3 执行入口，已写进方案 4.1 和 `recheck` 的说明 | `replacedParentChangesAncestors` |
 | H10 候选范围过宽 | 已修复。Homebrew 只认 `<64 位哈希>--<文件名>`，Playwright 只认已知浏览器名加数字版本，其余列为跳过 | `picksOnlyDeclaredChildren` |
-| M1 启动目录先 `realpath` | 不采纳。这里只用来判断谁在被使用，终端执行命令时同样会跟随链接；不跟随反而会漏掉在用的版本。它不产生任何清理对象 | — |
+| M1 启动目录先 `realpath` | 已修复：启动目录改为直接打开、不跟随链接，打不开就算索引不完整。目录里的每个入口仍会解析到底，用来判断谁在被使用。（第二轮更正：这里原来误写成“不采纳”） | — |
 | M2 遇到 `.git` 仍下钻 | 已修复，有问题的目录不再往里读 | `findsNestedGit` |
 | M3 微信保留名单 | 已修复，四类目录都用两种写法 | `keepsListedApps` |
 | M4 配置项不生效 | 已修复，对规则不起作用的设置会让整份配置无效 | `rejectsLooseningAndUnknown` |

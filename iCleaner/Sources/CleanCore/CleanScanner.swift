@@ -109,8 +109,8 @@ private struct Pass {
     let snapshot: ProcessSnapshot
     let launchers: LauncherIndex
     let inspector: TreeInspector
-    /// 路径和参数已统一写法，避免每个候选项重复计算
-    private let processes: [(path: String, arguments: [String], process: RunningProcess)]
+    /// 每个进程牵涉到的位置，已统一写法，避免每个候选项重复计算
+    private let processes: [(places: [String], arguments: [String], process: RunningProcess)]
     private let gradleProjects: Lazy<GradleProjects>
 
     init(environment: CleanScanner.Environment) {
@@ -123,7 +123,7 @@ private struct Pass {
         snapshot = environment.processes.snapshot()
         launchers = LauncherIndex(directories: environment.launcherDirectories, home: home)
         inspector = TreeInspector(home: home, policy: PathPolicy(userKept: config.keepPaths), userID: environment.userID)
-        processes = snapshot.processes.map { (normalizedName($0.path), $0.arguments.map(normalizedName), $0) }
+        processes = snapshot.processes.map { (Self.places($0), $0.arguments.map(normalizedName), $0) }
         gradleProjects = Lazy { [home] in try GradleProjects(home: home) }
     }
 
@@ -137,11 +137,22 @@ private struct Pass {
 
         let idleHours = config.minIdleHours[rule.id] ?? rule.minIdleHours
         let idleSince = now.addingTimeInterval(-Double(idleHours) * 3600)
+        let root: DirectoryHandle
+        do {
+            root = try home.handle.openDescendant(rule.root.components)
+        } catch FileSystemError.notFound {
+            return result(.notFound)
+        } catch FileSystemError.permissionDenied {
+            return result(.permissionDenied)
+        } catch let error as FileSystemError {
+            return result(.blocked, [BlockReason(error)])
+        }
+
         let selection: Selection
         do {
             selection = try CandidateSelector(
                 rule: rule,
-                root: home.handle.openDescendant(rule.root.components),
+                root: root,
                 home: home,
                 launchers: launchers,
                 gradleProjects: gradleProjects.value,
@@ -149,9 +160,8 @@ private struct Pass {
                 idleSince: idleSince
             ).select()
         } catch FileSystemError.notFound {
-            return result(.notFound)
-        } catch FileSystemError.permissionDenied {
-            return result(.permissionDenied)
+            // 根目录还在，是里面的东西在列出之后消失了
+            return result(.blocked, [BlockReason(.changedSinceScan)])
         } catch let error as FileSystemError {
             return result(.blocked, [BlockReason(error)])
         }
@@ -187,20 +197,25 @@ private struct Pass {
         switch candidate.verdict {
         case .kept(let reason): return item(.kept, [reason])
         case .blocked(let reason): reasons.append(reason)
-        case .candidate: break
+        case .candidate:
+            // 不管哪条规则，启动入口指向的东西都不能动
+            if rule.tier != .viewOnly, paths.contains(where: launchers.refers(to:)) { return item(.kept, [BlockReason(.currentVersion)]) }
         }
 
         var manifests: [TreeManifest] = []
+        var links = TreeInspector.HardLinks()
         for (path, target) in zip(paths, candidate.targets) {
             do {
-                manifests.append(try inspector.inspect(path, expecting: target.kind))
+                manifests.append(try inspector.inspect(path, expecting: target.kind, links: &links))
             } catch let rejection as TreeInspector.Rejection {
                 let isKept = [.keptApp, .userKept].contains(rejection.reason.code)
                 return item(isKept ? .kept : .blocked, reasons + [rejection.reason])
             }
         }
         // 只看大小的规则只关心数字全不全
-        if rule.tier == .viewOnly { return item(.reportOnly, manifests.filter { !$0.isComplete }.flatMap(\.issues), manifests) }
+        if rule.tier == .viewOnly {
+            return item(manifests.isEmpty ? .blocked : .reportOnly, reasons + manifests.filter { !$0.isComplete }.flatMap(\.issues), manifests)
+        }
         reasons += manifests.flatMap(\.issues)
 
         if let process = paths.lazy.compactMap(processRunning(inside:)).first {
@@ -213,13 +228,23 @@ private struct Pass {
         return item(reasons.isEmpty && !manifests.isEmpty ? .ready : .blocked, reasons, manifests)
     }
 
-    /// 可执行文件在处理对象里面，或者启动参数提到了里面的文件（例如 `node <版本目录>/index.js`）
+    /// 可执行文件、当前目录在处理对象里面，或者启动参数提到了里面的文件（例如 `node <版本目录>/index.js`）
     private func processRunning(inside path: RelativePath) -> RunningProcess? {
         let target = normalizedName(home.path + "/" + path.description)
         return processes.first { entry in
-            entry.path == target || entry.path.hasPrefix(target + "/")
+            entry.places.contains { $0 == target || $0.hasPrefix(target + "/") }
                 || entry.arguments.contains { $0 == target || $0.contains(target + "/") }
         }?.process
+    }
+
+    /// 参数可能是相对路径，也可能写成 `--选项=路径` 或用冒号隔开的一串，都还原成完整路径
+    private static func places(_ process: RunningProcess) -> [String] {
+        let fromArguments = process.arguments.flatMap { argument in
+            argument.split(whereSeparator: { "=:".contains($0) }).map { piece in
+                "/" + LauncherIndex.lexicalComponents(String(piece), from: process.workingDirectory).joined(separator: "/")
+            }
+        }
+        return ([process.path, process.workingDirectory] + fromArguments).map(normalizedName)
     }
 }
 

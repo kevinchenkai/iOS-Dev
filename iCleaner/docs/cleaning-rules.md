@@ -21,7 +21,8 @@
 2. 出现下面任何一种情况就跳过，并写明原因：
    - 正在使用，或查不出是否在使用
    - 最近变动过（缓存 1 小时，版本、更新包和 npx 缓存 24 小时）
-   - 里面有 `.git`、读不到的目录、没下载到本机的云端文件、别人的或锁定的文件、指向外部的链接
+   - 里面有 `.git`、读不到的目录、没下载到本机的云端文件、别人的或锁定的文件、指向外部或说不清指向哪里的链接
+   - 有启动入口（`~/.local/bin` 等目录里的链接）指向它
    - 名称不符合预期格式
 3. 执行前重新核对一遍，和你确认时不一样就跳过。
 4. 所有清理都要你在界面里确认，没有自动清理。
@@ -44,14 +45,16 @@
 | 规则 | 位置 | 清什么 | 保留什么 |
 |---|---|---|---|
 | `claude-cli-versions` | `.local/share/claude/versions` | 旧版本链接和它指向的程序包，两者一起 | 最新 2 个、当前启动的、正在运行的；被其他链接共用的；没有链接指向的程序包 |
-| `cursor-agent-versions` | `.local/share/cursor-agent/versions` | 旧版本；`.` 开头、缺启动文件的更新残留 | 当前启动的、更新的、和当前同一天的；安装锁 24 小时内动过则整条跳过 |
+| `cursor-agent-versions` | `.local/share/cursor-agent/versions` | 旧版本；`.` 开头、缺启动文件的更新残留 | 当前启动的、更新的、和当前同一天的；有启动文件但不正常的；安装锁 24 小时内动过则整条跳过 |
 | `grok-versions` | `.grok/downloads` | `grok-<版本>-macos-aarch64` 旧版本 | 当前启动的；名称里没有版本号的 |
 | `gradle-unused` | `.gradle` | 旧版本的 `caches/<版本>`、`wrapper/dists/gradle-<版本>-*`、`daemon/<版本>`，作为一组 | `~/Work` 里有项目在用的；比在用版本更新的 |
-| `cursor-code-cache` | `Library/Application Support/Cursor/CachedData` | 旧版编译缓存 | 最近的 2 份 |
-| `vscode-code-cache` | `Library/Application Support/Code/CachedData` | 同上 | 最近的 2 份 |
+| `cursor-code-cache` | `Library/Application Support/Cursor/CachedData` | 旧版编译缓存 | 最近的 2 份；要先退出 Cursor |
+| `vscode-code-cache` | `Library/Application Support/Code/CachedData` | 同上 | 最近的 2 份；要先退出 VS Code |
 
-- **确认不了当前版本就整条跳过**：启动入口找不到、读不全，或它指向的程序不完整。
-- **Gradle** 的“在用”来自 `~/Work` 下 8 层以内的 `gradle-wrapper.properties`。一个项目都没找到，或有一个看不懂，就整条跳过。放在 `~/Work` 以外、或通过链接引入的项目查不到；误清后 Gradle 会自动重新下载。
+- **确认不了当前版本就整条跳过**（编译缓存除外）：启动入口找不到、读不全、断开了，或它指向的程序不能启动。
+- **有多个启动入口**时以最旧的那个为准，比它新的版本都保留。
+- **编译缓存**的名称看不出版本，按目录变动时间保留最近 2 份，时间相同的一起保留。
+- **Gradle** 的“在用”来自 `~/Work` 下 8 层以内的 `gradle-wrapper.properties`。隐藏目录也会查，只跳过 `.git` 和 `node_modules`。一个项目都没找到，或有一个看不懂（包括自定义发行包和 rc 版），就整条跳过。放在 `~/Work` 以外、`node_modules` 里或通过链接引入的项目查不到；误清后 Gradle 会自动重新下载。
 
 ## 第 3 档　由你决定
 
@@ -64,14 +67,14 @@
 | `playwright-browsers` | `Library/Caches/ms-playwright` | `<已知浏览器>-<版本号>` | 不会自动恢复，要手动重装 |
 | `puccinialin-toolchain` | `Library/Caches/puccinialin` | 子目录 | 下次构建重新下载，离线时无法重建 |
 | `npx-cache` | `.npm/_npx` | 16 位哈希目录 | 下次启动 MCP 服务等工具时重新下载 |
-| `baidu-update`、`ynote-update` | `Library/Application Support/Caches/<应用>-updater/pending` | 更新包 | 最多重新下载一次更新 |
-| `gemini-update` | `Library/Caches/com.google.GeminiMacOS/Updates` | 更新包 | 同上 |
+| `baidu-update`、`ynote-update` | `Library/Application Support/Caches/<应用>-updater/pending` | `.zip`、`.dmg`、`.pkg` 文件 | 最多重新下载一次更新 |
+| `gemini-update` | `Library/Caches/com.google.GeminiMacOS/Updates` | 同上 | 同上 |
 | `shipit-*`（7 个应用） | `Library/Caches/<应用标识>.ShipIt` | `update.*` 目录 | 同上 |
-| `agy-old` | `.local/bin` | `agy.*.old` | 失去升级失败时的回退版本 |
+| `agy-old` | `.local/bin` | `agy.<任意>.old`，有入口指向的除外 | 失去升级失败时的回退版本 |
 
 - **网页缓存**只指 `Cache`、`Cache.noindex`、`Code Cache`、`GPUCache`、`DawnGraphiteCache`、`DawnWebGPUCache`、`GraphiteDawnCache`。`Service Worker`、`IndexedDB`、`Local Storage` 可能有离线数据，不碰。
 - **网页缓存和更新包**要先退出对应应用；更新包还要求安装程序 `ShipIt` 没有在运行。
-- 更新包在本机还没出现过真实样本，第一次出现时先核对格式再清。
+- 更新包在本机还没出现过真实样本。先只认常见安装包格式，其他内容列为跳过，出现真实样本后再核对。
 
 ## 第 4 档　只看大小
 

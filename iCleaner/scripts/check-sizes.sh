@@ -10,7 +10,9 @@ for rule in json.load(sys.stdin)["rules"]:
     for item in rule["items"]:
         if "allocatedBytes" not in item: continue
         paths = [os.path.expanduser(p) for p in item["paths"]]
-        du = sum(int(subprocess.run(["du", "-sk", p], capture_output=True, text=True).stdout.split()[0]) for p in paths) * 1024
+        # 一次传入全部路径，跨路径的硬链接才只算一次
+        lines = subprocess.run(["du", "-sk", *paths], capture_output=True, text=True).stdout.splitlines()
+        du = sum(int(line.split()[0]) for line in lines) * 1024
         total += 1
         if abs(du - item["allocatedBytes"]) > 1024 * len(paths):
             bad += 1

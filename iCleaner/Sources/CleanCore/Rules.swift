@@ -51,6 +51,8 @@ public struct CleanRule: Identifiable, Sendable {
         case nested(parent: NameFilter, matching: NameFilter)
         /// 没有版本号、只能按时间判断的编译缓存，保留最近用过的几个
         case byRecency(matching: NameFilter)
+        /// 和启动入口放在一起的旧程序文件
+        case launcherFiles(matching: NameFilter)
         case claudeVersions
         case cursorVersions
         case grokVersions
@@ -146,12 +148,12 @@ public enum RuleCatalog {
         ),
         CleanRule(
             .leftovers, "cursor-code-cache", "Cursor 旧版编译缓存", root: "Library/Application Support/Cursor/CachedData",
-            minIdleHours: 24, keepLatest: 2, note: "每次更新留下一份，旧版本的不会再用到",
+            minIdleHours: 24, keepLatest: 2, apps: ["Cursor.app"], note: "每次更新留下一份，旧版本的不会再用到",
             selector: .byRecency(matching: isCommitHash)
         ),
         CleanRule(
             .leftovers, "vscode-code-cache", "VS Code 旧版编译缓存", root: "Library/Application Support/Code/CachedData",
-            minIdleHours: 24, keepLatest: 2, note: "每次更新留下一份，旧版本的不会再用到",
+            minIdleHours: 24, keepLatest: 2, apps: ["Visual Studio Code.app"], note: "每次更新留下一份，旧版本的不会再用到",
             selector: .byRecency(matching: isCommitHash)
         ),
     ]
@@ -195,15 +197,18 @@ public enum RuleCatalog {
         ),
         CleanRule(
             .yourCall, "baidu-update", "百度网盘更新包", root: "Library/Application Support/Caches/baidunetdisk-updater/pending",
-            minIdleHours: 24, apps: ["BaiduNetdisk_mac.app"], note: updateNote, selector: .children(kinds: [.file, .directory], listsOthers: false) { _ in true }
+            minIdleHours: 24, apps: ["BaiduNetdisk_mac.app", "ShipIt"], note: updateNote,
+            selector: .children(kinds: [.file], listsOthers: true, matching: isUpdatePackage)
         ),
         CleanRule(
             .yourCall, "ynote-update", "有道云笔记更新包", root: "Library/Application Support/Caches/ynote-desktop-updater/pending",
-            minIdleHours: 24, apps: ["有道云笔记.app"], note: updateNote, selector: .children(kinds: [.file, .directory], listsOthers: false) { _ in true }
+            minIdleHours: 24, apps: ["有道云笔记.app", "ShipIt"], note: updateNote,
+            selector: .children(kinds: [.file], listsOthers: true, matching: isUpdatePackage)
         ),
         CleanRule(
             .yourCall, "gemini-update", "Gemini 更新包", root: "Library/Caches/com.google.GeminiMacOS/Updates",
-            minIdleHours: 24, apps: ["Gemini.app"], note: updateNote, selector: .children(kinds: [.file, .directory], listsOthers: false) { _ in true }
+            minIdleHours: 24, apps: ["Gemini.app", "ShipIt"], note: updateNote,
+            selector: .children(kinds: [.file], listsOthers: true, matching: isUpdatePackage)
         ),
         shipIt("claude", "Claude", "com.anthropic.claudefordesktop", app: "Claude.app"),
         shipIt("baidu", "百度网盘", "com.baidu.BaiduNetdisk-mac", app: "BaiduNetdisk_mac.app"),
@@ -214,8 +219,8 @@ public enum RuleCatalog {
         shipIt("ynote", "有道云笔记", "ynote-desktop", app: "有道云笔记.app"),
         CleanRule(
             .yourCall, "agy-old", "agy 旧程序", root: ".local/bin",
-            minIdleHours: 24, note: "可能是升级失败时的回退版本，确认 agy 能正常启动再清",
-            selector: .children(kinds: [.file], listsOthers: false) { $0.hasPrefix("agy.") && $0.hasSuffix(".old") }
+            minIdleHours: 24, note: "可能是升级失败时的回退版本，确认 agy 能正常启动再清；有启动入口指向的会保留",
+            selector: .launcherFiles { $0.hasPrefix("agy.") && $0.hasSuffix(".old") && $0.count > "agy..old".count }
         ),
     ]
 
@@ -282,6 +287,11 @@ public enum RuleCatalog {
 
     @Sendable private static func isCommitHash(_ name: String) -> Bool {
         name.count == 40 && name.allSatisfy(\.isHexDigit)
+    }
+
+    /// 没见过真实样本，只认常见的安装包格式；状态文件、目录和其他格式都跳过
+    @Sendable private static func isUpdatePackage(_ name: String) -> Bool {
+        !name.hasPrefix(".") && [".zip", ".dmg", ".pkg"].contains { normalizedName(name).hasSuffix($0) }
     }
 
     /// Chromium 内核的标准缓存目录。不含 Service Worker、IndexedDB 等可能存有离线数据的目录。

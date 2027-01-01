@@ -137,7 +137,7 @@ import Testing
     @Test func switchedLauncherIsDetected() async throws {
         let fake = try FakeHome()
         let root = ".local/share/cursor-agent/versions"
-        for version in ["2026.10.01-aaa", "2026.10.16-bbb"] { try fake.file("\(root)/\(version)/cursor-agent") }
+        for version in ["2026.10.01-aaa", "2026.10.16-bbb"] { try fake.program("\(root)/\(version)/cursor-agent") }
         try fake.link(".local/bin/agent", to: fake.path("\(root)/2026.10.16-bbb/cursor-agent"))
         let approved = try await fake.scanner().scan().readyItems
         #expect(approved.map(\.name) == ["2026.10.01-aaa"])
@@ -231,37 +231,60 @@ import Testing
     private static let other: Int32 = 999_999
 
     /// 本进程读取正常，另一个进程按参数给出结果
-    private func snapshot(
-        owner: Result<UInt32, POSIXError> = .success(getuid()),
-        path: Result<String, POSIXError> = .success("/bin/x"),
-        arguments: [String]? = ["x"], exitsLater: Bool = false
-    ) -> ProcessSnapshot {
+    private func snapshot(exitsLater: Bool = false, _ change: (inout ProcessCalls) -> Void = { _ in }) -> ProcessSnapshot {
+        var faulty = ProcessCalls(
+            userID: { _ in .success(getuid()) }, path: { _ in .success("/bin/x") }, arguments: { _ in .success(["x"]) },
+            workingDirectory: { _ in .success("/") }, startedAt: { _ in .success(Date()) }
+        )
+        let good = faulty
+        change(&faulty)
+        let bad = faulty
         var asked = 0
         return SystemProcessProvider.snapshot(of: [getpid(), Self.other], calls: ProcessCalls(
-            owner: { pid in
-                guard pid == Self.other else { return .success(.init(userID: getuid(), startedAt: Date())) }
+            userID: { pid in
+                guard pid == Self.other else { return good.userID(pid) }
                 asked += 1
-                if exitsLater, asked > 1 { return .failure(POSIXError(.ESRCH)) }
-                return owner.map { .init(userID: $0, startedAt: Date()) }
+                return exitsLater && asked > 1 ? .failure(POSIXError(.ESRCH)) : bad.userID(pid)
             },
-            path: { $0 == Self.other ? path : .success("/self") },
-            arguments: { $0 == Self.other ? arguments : ["self"] }
+            path: { $0 == Self.other ? bad.path($0) : good.path($0) },
+            arguments: { $0 == Self.other ? bad.arguments($0) : good.arguments($0) },
+            workingDirectory: { $0 == Self.other ? bad.workingDirectory($0) : good.workingDirectory($0) },
+            startedAt: { $0 == Self.other ? bad.startedAt($0) : good.startedAt($0) }
         ))
     }
 
-    @Test func unreadableProcessMeansUnknown() {
+    @Test(arguments: [POSIXErrorCode.EIO, .EPERM]) func unreadableProcessMeansUnknown(_ code: POSIXErrorCode) {
+        let error = POSIXError(code)
         #expect(snapshot().isComplete)
-        #expect(!snapshot(owner: .failure(POSIXError(.EIO))).isComplete)
-        #expect(!snapshot(path: .failure(POSIXError(.EIO))).isComplete)
-        #expect(!snapshot(arguments: nil).isComplete)
+        #expect(!snapshot { $0.userID = { _ in .failure(error) } }.isComplete)
+        #expect(!snapshot { $0.path = { _ in .failure(error) } }.isComplete)
+        #expect(!snapshot { $0.arguments = { _ in .failure(error) } }.isComplete)
+        #expect(!snapshot { $0.workingDirectory = { _ in .failure(error) } }.isComplete)
+        #expect(!snapshot { $0.startedAt = { _ in .failure(error) } }.isComplete)
     }
 
     @Test func exitedAndForeignProcessesAreFine() {
-        #expect(snapshot(owner: .failure(POSIXError(.ESRCH))).isComplete)
-        #expect(snapshot(path: .failure(POSIXError(.ESRCH))).isComplete)
-        #expect(snapshot(arguments: nil, exitsLater: true).isComplete)
-        #expect(snapshot(owner: .failure(POSIXError(.EPERM)), arguments: nil).isComplete)
-        #expect(snapshot(owner: .success(getuid() + 1), arguments: nil).isComplete)
+        let gone = POSIXError(.ESRCH), failed = POSIXError(.EIO)
+        #expect(snapshot { $0.userID = { _ in .failure(gone) } }.isComplete)
+        #expect(snapshot { $0.path = { _ in .failure(gone) } }.isComplete)
+        #expect(snapshot(exitsLater: true) { $0.arguments = { _ in .failure(failed) } }.isComplete)
+        #expect(snapshot { $0.userID = { _ in .success(getuid() + 1) }; $0.path = { _ in .failure(failed) } }.isComplete)
+    }
+
+    /// 布局：个数（4 字节）、程序路径、补零、参数
+    private func block(count: Int32, _ arguments: [String], terminated: Bool = true) -> ArraySlice<UInt8> {
+        var bytes = withUnsafeBytes(of: count) { Array($0) } + Array("/bin/x".utf8) + [0, 0, 0]
+        bytes += arguments.map { Array($0.utf8) }.joined(separator: [0])
+        return (terminated ? bytes + [0] : bytes)[...]
+    }
+
+    @Test func argumentsAreReadInFullOrNotAtAll() {
+        let many = (0..<400).map { "a\($0)" } + [String(repeating: "x", count: 20_000)]
+        #expect(ProcessCalls.arguments(in: block(count: 401, many)) == many)
+        #expect(ProcessCalls.arguments(in: block(count: 1, ["a", "SECRET=env"])) == ["a"])
+        #expect(ProcessCalls.arguments(in: block(count: 3, ["a", "b"])) == nil)
+        #expect(ProcessCalls.arguments(in: block(count: 2, ["a", "b"], terminated: false)) == nil)
+        #expect(ProcessCalls.arguments(in: [1, 0]) == nil)
     }
 
     @Test func listWithoutOwnProcessIsNotTrusted() {

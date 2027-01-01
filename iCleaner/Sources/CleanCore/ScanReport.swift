@@ -25,8 +25,8 @@ public struct ScanItem: Identifiable, Sendable {
     public var allocatedBytes: Int64 { manifests.reduce(0) { $0 + $1.allocatedBytes } }
     public var reclaimableBytes: Int64 { manifests.reduce(0) { $0 + $1.reclaimableBytes } }
     public var fileCount: Int { manifests.reduce(0) { $0 + $1.fileCount } }
-    /// 为 false 时大小只是已读到的部分
-    public var isSizeComplete: Bool { manifests.allSatisfy(\.isComplete) }
+    /// 为 false 时大小只是已读到的部分，或者根本没有统计
+    public var isSizeComplete: Bool { !manifests.isEmpty && manifests.allSatisfy(\.isComplete) }
     public var latestChange: Date? { manifests.map(\.latestChange).max()?.date }
 }
 

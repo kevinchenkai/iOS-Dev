@@ -21,9 +21,23 @@ import Testing
     @Test func gradleVersions() throws {
         #expect(try #require(ToolVersion.gradle("8.11")).compare(try #require(ToolVersion.gradle("8.11.0"))) == .orderedSame)
         for bad in ["modules-2", "jars-9", "8", "8.11-rc-1", "8.1.1.1"] { #expect(ToolVersion.gradle(bad) == nil) }
-        #expect(GradleProjects.version(in: "a=b\ndistributionUrl=https\\://services.gradle.org/distributions/gradle-9.8.2-all.zip\n") == "9.8.2")
-        #expect(GradleProjects.version(in: "distributionUrl=https\\://example.com/custom.zip") == nil)
-        #expect(GradleProjects.version(in: "") == nil)
+    }
+
+    private static let official = "distributionUrl=https\\://services.gradle.org/distributions/gradle-9.8.2-all.zip"
+
+    @Test(arguments: [official, "a=b\n# x\n" + official + "\n", "distributionUrlOther=x\n" + official, "distributionUrl : https://x/gradle-9.8.2-bin.zip"])
+    func readsWrapperVersion(_ properties: String) {
+        #expect(GradleProjects.version(in: properties) == ToolVersion.gradle("9.8.2"))
+    }
+
+    /// 看不懂就要说看不懂，不能猜
+    @Test(arguments: [
+        "", "a=b", "distributionUrl=", "distributionUrl=https\\://x/custom.zip", "distributionUrl=https\\://x/gradle-custom-bin.zip",
+        "distributionUrl=https\\://x/gradle-8.11-rc-1-bin.zip", "distributionUrl=https\\://x/gradle-8.11.1.0-all.zip",
+        "distributionUrl=https\\://x/gradle-8.11-src.zip", official + "\n" + official, "a=b\\\n" + official, official + "\\\n/x",
+    ])
+    func rejectsUnclearWrapper(_ properties: String) {
+        #expect(GradleProjects.version(in: properties) == nil)
     }
 
     @Test(arguments: ["", "2.1", "2.1.x", "v2.1.3", "2.1.3.4", "2.1.-3", "2.1.3-", "2.1.3-a b", "latest", "99999999999999999999.1.1"])

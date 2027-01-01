@@ -7,12 +7,15 @@ public struct RunningProcess: Sendable {
     public let path: String
     /// 启动参数。可能含密钥：只用于匹配，不显示、不记录。
     let arguments: [String]
+    /// 当前目录，用来还原参数里的相对路径
+    let workingDirectory: String
     public let startedAt: Date
 
-    public init(id: Int32, path: String, arguments: [String] = [], startedAt: Date = .distantPast) {
+    public init(id: Int32, path: String, arguments: [String] = [], workingDirectory: String = "/", startedAt: Date = .distantPast) {
         self.id = id
         self.path = path
         self.arguments = arguments
+        self.workingDirectory = workingDirectory
         self.startedAt = startedAt
     }
 
@@ -81,59 +84,67 @@ public struct SystemProcessProvider: ProcessProvider {
     }
 
     private static func read(_ pid: Int32, _ calls: ProcessCalls) -> Outcome {
-        let owner: ProcessCalls.Owner?
-        switch calls.owner(pid) {
-        case .success(let value): owner = value
-        case .failure(let error) where error.code == .ESRCH: return .exited
-        case .failure(let error) where error.code == .EPERM: owner = nil // 系统只对其他用户的进程返回无权限
-        case .failure: return .unreadable
-        }
-
-        let path: String
-        switch calls.path(pid) {
-        case .success(let value): path = value
-        case .failure(let error) where error.code == .ESRCH: return .exited
-        case .failure: return owner?.userID == getuid() ? .unreadable : .exited
-        }
-        // 其他用户的进程读不到参数，但它们也不会使用当前用户的缓存
-        guard let owner, owner.userID == getuid() else { return .process(RunningProcess(id: pid, path: path)) }
-
-        guard let arguments = calls.arguments(pid) else {
-            // 读参数时进程可能刚好退出，再确认一次
-            if case .failure(let error) = calls.owner(pid), error.code == .ESRCH { return .exited }
+        do throws(POSIXError) {
+            let userID = try calls.userID(pid).get()
+            // 其他用户的进程读不到详情，它们也不会使用当前用户的缓存；有路径就留着，用来判断应用是否在运行
+            guard userID == getuid() else {
+                return (try? calls.path(pid).get()).map { .process(RunningProcess(id: pid, path: $0)) } ?? .exited
+            }
+            return .process(RunningProcess(
+                id: pid,
+                path: try calls.path(pid).get(),
+                arguments: try calls.arguments(pid).get(),
+                workingDirectory: try calls.workingDirectory(pid).get(),
+                startedAt: try calls.startedAt(pid).get()
+            ))
+        } catch {
+            if error.code == .ESRCH { return .exited }
+            // 读到一半时进程可能刚好退出，再确认一次
+            if case .failure(let again) = calls.userID(pid), again.code == .ESRCH { return .exited }
             return .unreadable
         }
-        return .process(RunningProcess(id: pid, path: path, arguments: arguments, startedAt: owner.startedAt))
     }
 }
 
 /// 读取单个进程的系统调用。测试里换成假的，用来模拟读取失败。
 struct ProcessCalls {
-    struct Owner {
-        let userID: UInt32
-        let startedAt: Date
-    }
+    typealias Reading<Value> = (Int32) -> Result<Value, POSIXError>
 
-    var owner: (Int32) -> Result<Owner, POSIXError>
-    var path: (Int32) -> Result<String, POSIXError>
-    var arguments: (Int32) -> [String]?
+    var userID: Reading<UInt32>
+    var path: Reading<String>
+    var arguments: Reading<[String]>
+    var workingDirectory: Reading<String>
+    var startedAt: Reading<Date>
 
     static func live() -> ProcessCalls {
         let reader = ArgumentReader()
-        return ProcessCalls(owner: systemOwner, path: systemPath, arguments: reader.read)
+        return ProcessCalls(
+            // 这个精简接口对其他用户的进程也可用，所以归属总能确认
+            userID: { pid in info(pid, PROC_PIDT_SHORTBSDINFO, proc_bsdshortinfo()).map(\.pbsi_uid) },
+            path: path,
+            arguments: reader.read,
+            workingDirectory: { pid in
+                info(pid, PROC_PIDVNODEPATHINFO, proc_vnodepathinfo()).map { value in
+                    withUnsafeBytes(of: value.pvi_cdir.vip_path) { String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self) }
+                }
+            },
+            startedAt: { pid in
+                info(pid, PROC_PIDTBSDINFO, proc_bsdinfo()).map { Date(timeIntervalSince1970: Double($0.pbi_start_tvsec)) }
+            }
+        )
     }
 
     private static func lastError() -> POSIXError { POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
 
-    private static func systemOwner(_ pid: Int32) -> Result<Owner, POSIXError> {
-        var info = proc_bsdinfo()
-        let size = Int32(MemoryLayout<proc_bsdinfo>.size)
+    private static func info<Value: BitwiseCopyable>(_ pid: Int32, _ flavor: Int32, _ empty: Value) -> Result<Value, POSIXError> {
+        var value = empty
+        let size = Int32(MemoryLayout<Value>.size)
         errno = 0
-        guard proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, size) == size else { return .failure(lastError()) }
-        return .success(Owner(userID: info.pbi_uid, startedAt: Date(timeIntervalSince1970: Double(info.pbi_start_tvsec))))
+        guard proc_pidinfo(pid, flavor, 0, &value, size) == size else { return .failure(lastError()) }
+        return .success(value)
     }
 
-    private static func systemPath(_ pid: Int32) -> Result<String, POSIXError> {
+    private static func path(_ pid: Int32) -> Result<String, POSIXError> {
         var buffer = [UInt8](repeating: 0, count: 4 * Int(MAXPATHLEN))
         errno = 0
         let length = Int(proc_pidpath(pid, &buffer, UInt32(buffer.count)))
@@ -143,8 +154,6 @@ struct ProcessCalls {
 
     /// 复用一块大缓冲区
     private final class ArgumentReader {
-        private static let maximumCount = 256
-        private static let maximumLength = 4096
         private var buffer: [UInt8]
 
         init() {
@@ -155,24 +164,30 @@ struct ProcessCalls {
             buffer = [UInt8](repeating: 0, count: max(Int(size), 1 << 20))
         }
 
-        /// 布局：参数个数、可执行文件路径、补零、各参数（后面是环境变量，不读）。读取失败返回 nil。
-        func read(_ pid: Int32) -> [String]? {
+        func read(_ pid: Int32) -> Result<[String], POSIXError> {
             var mib = [CTL_KERN, KERN_PROCARGS2, pid]
             var length = buffer.count
-            guard sysctl(&mib, 3, &buffer, &length, nil, 0) == 0, length > 4 else { return nil }
-            let count = buffer.withUnsafeBytes { $0.loadUnaligned(as: Int32.self) }
-            let bytes = buffer[4..<length]
-            guard var index = bytes.firstIndex(of: 0) else { return nil }
-            while index < bytes.endIndex, bytes[index] == 0 { index += 1 }
-
-            var arguments: [String] = []
-            while arguments.count < min(Int(count), Self.maximumCount), index < bytes.endIndex {
-                let end = bytes[index...].firstIndex(of: 0) ?? bytes.endIndex
-                arguments.append(String(decoding: bytes[index..<end].prefix(Self.maximumLength), as: UTF8.self))
-                index = end + 1
-            }
-            return arguments
+            errno = 0
+            guard sysctl(&mib, 3, &buffer, &length, nil, 0) == 0 else { return .failure(lastError()) }
+            return ProcessCalls.arguments(in: buffer.prefix(length)).map(Result.success) ?? .failure(POSIXError(.EIO))
         }
+    }
+
+    /// 布局：参数个数、可执行文件路径、补零、各参数（后面是环境变量，不读）。
+    /// 读出来的个数对不上，或最后一个没有结尾，说明内容不全，返回 nil。
+    static func arguments(in bytes: ArraySlice<UInt8>) -> [String]? {
+        guard bytes.count > 4 else { return nil }
+        let count = bytes.prefix(4).withUnsafeBytes { Int($0.loadUnaligned(as: Int32.self)) }
+        guard count >= 0, var index = bytes.dropFirst(4).firstIndex(of: 0) else { return nil }
+        while index < bytes.endIndex, bytes[index] == 0 { index += 1 }
+
+        var arguments: [String] = []
+        while arguments.count < count {
+            guard index < bytes.endIndex, let end = bytes[index...].firstIndex(of: 0) else { return nil }
+            arguments.append(String(decoding: bytes[index..<end], as: UTF8.self))
+            index = end + 1
+        }
+        return arguments
     }
 }
 
@@ -216,7 +231,8 @@ public enum ToolSignature: Sendable {
         if title.count > 1, title[0] == "npm" {
             subcommand = String(title[1])
         } else if let index = words.firstIndex(where: ["npm", "npm-cli.js", "npx", "npx-cli.js"].contains) {
-            subcommand = words[index].hasPrefix("npx") ? "exec" : process.arguments.dropFirst(index + 1).first { !$0.hasPrefix("-") }
+            // 子命令前面有选项时分不清哪个词是子命令，按正在安装处理
+            subcommand = words[index].hasPrefix("npx") ? "exec" : process.arguments.dropFirst(index + 1).first
         } else {
             return false
         }

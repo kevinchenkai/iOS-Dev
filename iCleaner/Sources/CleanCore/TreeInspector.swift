@@ -53,8 +53,18 @@ struct TreeInspector {
 
     private static let maximumDepth = 100
 
-    /// 路径本身不合格时抛出 `Rejection`；子树内部的问题记在清单的 `issues` 里。
+    /// 已见过的硬链接。同一候选项的几个处理对象共用一份，跨对象的硬链接才不会重复计算。
+    struct HardLinks {
+        fileprivate var files: [UInt64: (seen: Int, total: Int, bytes: Int64)] = [:]
+    }
+
     func inspect(_ target: RelativePath, expecting kind: FileNode.Kind) throws -> TreeManifest {
+        var links = HardLinks()
+        return try inspect(target, expecting: kind, links: &links)
+    }
+
+    /// 路径本身不合格时抛出 `Rejection`；子树内部的问题记在清单的 `issues` 里。
+    func inspect(_ target: RelativePath, expecting kind: FileNode.Kind, links: inout HardLinks) throws -> TreeManifest {
         if let denial = policy.denial(for: target) { throw Rejection(denial) }
 
         var parent = home.handle
@@ -73,7 +83,7 @@ struct TreeInspector {
         guard node.kind == kind else { throw Rejection(BlockReason(.unexpectedKind)) }
         guard node.device == home.handle.node.device else { throw Rejection(BlockReason(.crossVolume)) }
 
-        var walk = Walk(policy: policy, userID: userID, device: node.device, itemPath: home.path + "/" + target.description)
+        var walk = Walk(policy: policy, userID: userID, device: node.device, itemPath: home.path + "/" + target.description, links: links)
         if walk.record(node, path: "", in: parent, name: name) {
             do {
                 try walk.visit(parent.openChild(name, expecting: node), prefix: "", depth: 1)
@@ -81,6 +91,7 @@ struct TreeInspector {
                 walk.add(BlockReason(error))
             }
         }
+        links = walk.links
         return walk.manifest(for: target, ancestors: ancestors)
     }
 
@@ -94,14 +105,13 @@ struct TreeInspector {
         let userID: UInt32
         let device: Int32
         let itemPath: String
+        var links: HardLinks
 
         var entries: [ManifestEntry] = []
         var issues: [BlockReason] = []
         var allocated: Int64 = 0
         var reclaimable: Int64 = 0
         var fileCount = 0
-        /// 有多个硬链接的文件：已见到几个，以及全部见到后能释放多少
-        var hardLinks: [UInt64: (seen: Int, total: Int, bytes: Int64)] = [:]
 
         mutating func add(_ reason: BlockReason) {
             // 同类问题只留第一条，避免清单过长
@@ -151,9 +161,12 @@ struct TreeInspector {
             return node.kind == .directory && problems.isEmpty
         }
 
-        /// 包内部常有 `Versions/Current` 这类相对链接，不算问题；指向外面的才拦
+        /// 包内部常有 `Versions/Current` 这类相对链接，不算问题；指向外面的才拦。
+        /// 只按字面判断，所以 `..` 只能出现在开头：名称后面再接 `..` 时，那个名称可能是链接，实际会走到别处。
         private func linkStaysInside(path: String, name: String, in directory: DirectoryHandle) -> Bool {
             guard let target = try? directory.readLink(name) else { return false }
+            let steps = target.split(separator: "/").filter { $0 != "." }
+            guard !steps.drop(while: { $0 == ".." }).contains("..") else { return false }
             let location = (itemPath + "/" + path as NSString).deletingLastPathComponent
             let item = itemPath.split(separator: "/").map(String.init)
             let parts = LauncherIndex.lexicalComponents(target, from: location)
@@ -163,16 +176,17 @@ struct TreeInspector {
         private mutating func count(_ node: FileNode, in directory: DirectoryHandle, name: String) {
             if node.kind != .directory { fileCount += 1 }
 
-            if node.kind != .directory, node.linkCount > 1 {
-                if let known = hardLinks[node.inode] {
-                    hardLinks[node.inode] = (known.seen + 1, known.total, known.bytes)
-                    return
-                }
-                hardLinks[node.inode] = (1, node.linkCount, privateBytes(node, in: directory, name: name))
-            } else {
+            guard node.kind != .directory, node.linkCount > 1 else {
                 reclaimable += privateBytes(node, in: directory, name: name)
+                allocated += node.allocatedBytes
+                return
             }
-            allocated += node.allocatedBytes
+            var link = links.files[node.inode] ?? (0, node.linkCount, privateBytes(node, in: directory, name: name))
+            if link.seen == 0 { allocated += node.allocatedBytes }
+            link.seen += 1
+            // 所有链接都在候选项里，删掉才会释放
+            if link.seen == link.total { reclaimable += link.bytes }
+            links.files[node.inode] = link
         }
 
         /// 读不出独占大小时按 0 计，宁可少报
@@ -182,13 +196,12 @@ struct TreeInspector {
         }
 
         func manifest(for target: RelativePath, ancestors: [DirectoryIdentity]) -> TreeManifest {
-            let complete = hardLinks.values.filter { $0.seen == $0.total }.reduce(Int64(0)) { $0 + $1.bytes }
-            return TreeManifest(
+            TreeManifest(
                 target: target,
                 ancestors: ancestors,
                 entries: entries,
                 allocatedBytes: allocated,
-                reclaimableBytes: reclaimable + complete,
+                reclaimableBytes: reclaimable,
                 fileCount: fileCount,
                 latestChange: entries.map(\.node.latestChange).max()!,
                 issues: issues

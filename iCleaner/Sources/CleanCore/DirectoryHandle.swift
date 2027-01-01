@@ -152,16 +152,20 @@ public final class DirectoryHandle: Sendable {
         return found.sorted { $0.name < $1.name }
     }
 
-    /// 读取一个小文本文件，不跟随链接。只给识别项目配置用，扫描候选项时不读内容。
-    func readSmallFile(_ name: String, limit: Int = 64 * 1024) throws -> String {
+    /// 读取一个小文件的全部内容，不跟随链接；不是普通文件、不属于当前用户或超过上限都算失败。
+    /// 只用来读 iCleaner 自己的配置和项目的 Gradle 配置。
+    func readFile(_ name: String, limit: Int = 64 * 1024) throws -> Data {
         guard RelativePath.isValid(name) else { throw PathError.invalidComponent(name) }
+        let filePath = path + "/" + name
         let fd = openat(descriptor, name, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK)
-        guard fd >= 0 else { throw FileSystemError.current(path + "/" + name) }
-        defer { close(fd) }
-        var buffer = [UInt8](repeating: 0, count: limit)
-        let length = read(fd, &buffer, limit)
-        guard length >= 0 else { throw FileSystemError.current(path + "/" + name) }
-        return String(decoding: buffer.prefix(length), as: UTF8.self)
+        guard fd >= 0 else { throw FileSystemError.current(filePath) }
+        let file = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+        var st = stat()
+        guard fstat(fd, &st) == 0 else { throw FileSystemError.current(filePath) }
+        guard st.st_mode & S_IFMT == S_IFREG, st.st_uid == getuid() else { throw FileSystemError.failed(filePath, code: EFTYPE) }
+        guard let data = try? file.read(upToCount: limit + 1) ?? Data() else { throw FileSystemError.failed(filePath, code: EIO) }
+        guard data.count <= limit else { throw FileSystemError.failed(filePath, code: EFBIG) }
+        return data
     }
 
     /// 文件独占的字节数：不含与其他克隆共享的块，也就是删掉后真正能腾出的空间。

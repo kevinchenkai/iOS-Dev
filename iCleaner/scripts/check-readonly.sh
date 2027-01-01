@@ -9,31 +9,59 @@ E='([^[:alnum:]_]|$)'
 # 名字足够特别：出现就拦，包括赋值给变量、带模块名前缀的写法
 ANYWHERE='removeItem|trashItem|moveItem|copyItem|linkItem|replaceItem|replaceItemAt|recycle|createDirectory|createFile|createSymbolicLink|setAttributes|setResourceValues'
 ANYWHERE="$ANYWHERE|unlink|unlinkat|rmdir|removefile|removefileat|renameat|renamex_np|renameatx_np|ftruncate|clonefile|clonefileat|fclonefileat|copyfile|fcopyfile|linkat|symlinkat"
-ANYWHERE="$ANYWHERE|fchmod|fchmodat|chflags|fchflags|lchflags|utimes|futimes|utimensat|setattrlist|setattrlistat|fsetattrlist|setxattr|fsetxattr|removexattr|mkdirat|mkstemp|mkfifo|mknod|fopen|freopen|fdopen|pwrite|exchangedata"
+ANYWHERE="$ANYWHERE|fchmod|fchmodat|lchmod|chown|fchown|lchown|fchownat|chflags|fchflags|lchflags|utimes|futimes|lutimes|utimensat|futimens|setattrlist|setattrlistat|fsetattrlist|setxattr|fsetxattr|removexattr|fremovexattr|acl_set_fd|acl_set_file"
+ANYWHERE="$ANYWHERE|mkdirat|mkstemp|mkdtemp|mkfifo|mknod|fopen|freopen|fdopen|fwrite|pwrite|writev|exchangedata"
 ANYWHERE="$ANYWHERE|posix_spawn|posix_spawnp|popen|execv|execve|execvp|fork|vfork|NSTask|NSAppleScript|NSUserScriptTask|NSUserUnixTask|dlopen|dlsym|syscall|OutputStream"
-# 常见词：只在像函数调用时拦。前面是点的 .system(size:)、.remove(x) 不算
-CALLS='remove|rename|truncate|link|symlink|chmod|mkdir|creat|system|Process|openx_np'
-PATTERN="$B($ANYWHERE)$E|(^|[^[:alnum:]_.])($CALLS)\(|(Darwin|Foundation)\.($CALLS)$E|O_(WRONLY|RDWR|CREAT|TRUNC|APPEND)|forWriting|forUpdating|\.write\(to"
+# 常见词：像函数调用、带模块名、或当作值传来传去时才拦。.system(size:)、.remove(x) 不算
+CALLS='remove|rename|truncate|link|symlink|chmod|mkdir|creat|system|write|Process|openx_np'
+# 其中不会和本项目变量名重名的，才检查“当作值传来传去”
+VALUES='remove|rename|truncate|chmod|mkdir|creat|openx_np'
+PATTERN="$B($ANYWHERE)$E"
+PATTERN="$PATTERN|(^|[^[:alnum:]_.])($CALLS)\(|(Darwin|Foundation)\.($CALLS)$E|[=(,:][[:space:]]*($VALUES)[[:space:]]*(\$|[,);])|${B}Process\.init"
+PATTERN="$PATTERN|O_(WRONLY|RDWR|CREAT|TRUNC|APPEND)|forWriting|forUpdating"
+# 任何 .write( 都拦（写文件时参数常换行，只看一行分不清），只放行命令行工具的标准输出
+WRITE='\.write\('
+STANDARD='FileHandle\.standard(Output|Error)\.write\('
 
-expect() { # 期望（hit/miss） 文本
+# 打印有问题的行。0 = 有问题，1 = 没有，其他 = 出错
+violations() {
+    local found status=0 written
+    found="$(grep -rnE "$PATTERN" "$1")" || status=$?
+    [ $status -le 1 ] || return 2
+    status=0
+    written="$(grep -rnE "$WRITE" "$1")" || status=$?
+    [ $status -le 1 ] || return 2
+    written="$(printf '%s\n' "$written" | grep -vE "$STANDARD" | grep . || true)"
+    found="$(printf '%s\n%s\n' "$found" "$written" | grep . | sort -u || true)"
+    [ -n "$found" ] || return 1
+    printf '%s\n' "$found"
+}
+
+sample="$(mktemp -d)"
+trap 'rm -r "$sample"' EXIT
+expect() { # 期望的退出码 文本
     local status=0
-    printf '%s\n' "$2" | grep -qE "$PATTERN" || status=$?
-    if { [ "$1" = hit ] && [ $status -ne 0 ]; } || { [ "$1" = miss ] && [ $status -ne 1 ]; }; then
-        echo "静态检查的规则本身有问题，期望 $1：$2" >&2
+    printf '%s\n' "$2" > "$sample/Sample.swift"
+    violations "$sample" > /dev/null || status=$?
+    if [ "$status" -ne "$1" ]; then
+        echo "静态检查的规则本身有问题（期望 $1，实际 $status）：$2" >&2
         exit 1
     fi
 }
 for text in 'try fm.removeItem(at: u)' 'unlink(p)' 'Darwin.unlink(p)' 'let f = Darwin.unlink' 'let f = unlink' 'system("x")' \
-    'let p = Process()' 'Foundation.Process()' 'rename(a, b)' 'let r = Darwin.rename' 'open(p, O_RDWR)' 'fopen(path, "w")' \
-    'FileHandle(forWritingTo: url)' 'try data.write(to: url)' 'NSWorkspace.shared.recycle([u])' 'try fm.trashItem(at: u, resultingItemURL: nil)'; do
-    expect hit "$text"
+    'let p = Process()' 'Foundation.Process()' 'let p = Process.init()' 'rename(a, b)' 'let r = Darwin.rename' 'let move = rename' 'run(rename, a)' \
+    'open(p, O_RDWR)' 'fopen(path, "w")' 'Darwin.write(fd, p, n)' 'write(fd, p, n)' 'Darwin.chown(p, u, g)' \
+    'FileHandle(forWritingTo: url)' 'try data.write(to: url)' $'try data.write(\n    to: url)' 'handle.write(data)' \
+    'NSWorkspace.shared.recycle([u])' 'try fm.trashItem(at: u, resultingItemURL: nil)'; do
+    expect 0 "$text"
 done
-for text in '.font(.system(size: 4))' 'case unlinkedBundle' 'RunningProcess(id: 1)' 'set.remove(x)' 'case isSymlink(String)' 'struct ProcessSnapshot' 'FileHandle.standardError.write(data)'; do
-    expect miss "$text"
+for text in '.font(.system(size: 4))' 'case unlinkedBundle' 'RunningProcess(id: 1)' 'set.remove(x)' 'case isSymlink(String)' 'case directory, symlink, other' 'files[1] = link' \
+    'struct ProcessSnapshot' 'FileHandle.standardError.write(data)' 'var link = links.files[1]' 'link.seen += 1'; do
+    expect 1 "$text"
 done
 
 status=0
-grep -rnE "$PATTERN" Sources || status=$?
+violations Sources || status=$?
 case $status in
     1) echo "静态检查通过：源码里没有修改文件的 API" ;;
     0) echo "静态检查失败：上面的代码用了禁止的 API（见 AGENTS.md）" >&2; exit 1 ;;

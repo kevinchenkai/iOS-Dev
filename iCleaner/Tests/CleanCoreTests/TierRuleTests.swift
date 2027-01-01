@@ -31,9 +31,10 @@ import Testing
         #expect(result["10.0"]?.codes == [.newerThanCurrent])
     }
 
-    @Test func everyProjectCounts() async throws {
+    /// 工作树常放在隐藏目录里
+    @Test(arguments: ["deep", ".worktrees", ".claude/worktrees", "build"]) func everyProjectCounts(_ hidden: String) async throws {
         try project("a", "9.8.2")
-        try project("deep/b/c/d", "8.11.1")
+        try project("\(hidden)/b/c/d", "8.11.1")
         #expect(try await fake.scanner().scan("gradle-unused").names(.ready).isEmpty)
     }
 
@@ -43,6 +44,20 @@ import Testing
         #expect(try await fake.scanner().scan("gradle-unused").names(.ready) == ["8.11.1"])
         // 有一个项目看不懂，就不能断定旧版本没人用
         try fake.text("Work/b/gradle/wrapper/gradle-wrapper.properties", "distributionUrl=https\\://example.com/custom.zip")
+        #expect(try await fake.scanner().scan("gradle-unused").names(.ready).isEmpty)
+        #expect(try await fake.scanner().scan("gradle-in-use").names(.ready).isEmpty)
+    }
+
+    @Test(arguments: ["gradle-custom-bin.zip", "gradle-8.11-rc-1-bin.zip"]) func unusualDistributionBlocksRule(_ file: String) async throws {
+        try project("a", "9.8.2")
+        try fake.text("Work/b/gradle/wrapper/gradle-wrapper.properties", "distributionUrl=https\\://example.com/\(file)")
+        #expect(try await fake.scanner().scan("gradle-unused").names(.ready).isEmpty)
+    }
+
+    @Test func oversizedOrLinkedPropertiesBlockRule() async throws {
+        try project("a", "9.8.2")
+        let official = "distributionUrl=https\\://services.gradle.org/distributions/gradle-9.8.2-all.zip\n"
+        try fake.text("Work/b/gradle/wrapper/gradle-wrapper.properties", official + String(repeating: "#", count: 70_000))
         #expect(try await fake.scanner().scan("gradle-unused").names(.ready).isEmpty)
     }
 
@@ -65,7 +80,7 @@ import Testing
     init() throws { fake = try FakeHome() }
 
     @Test func grokKeepsCurrentAndUnknownNames() async throws {
-        for name in ["grok-1.0.97-macos-aarch64", "grok-1.0.100-macos-aarch64", "grok-macos-aarch64"] { try fake.file(".grok/downloads/" + name) }
+        for name in ["grok-1.0.97-macos-aarch64", "grok-1.0.100-macos-aarch64", "grok-macos-aarch64"] { try fake.program(".grok/downloads/" + name) }
         try fake.link(".grok/bin/grok", to: "../downloads/grok-1.0.100-macos-aarch64")
         let result = try await fake.scanner().scan("grok-versions")
         #expect(result.names(.ready) == ["grok-1.0.97-macos-aarch64"])
@@ -85,6 +100,9 @@ import Testing
         #expect(result.names(.ready) == [names[0]])
         #expect(result.names(.kept) == [names[1], names[2]])
         #expect(result["notes"]?.codes == [.unrecognizedName])
+
+        let cursor = RunningProcess(id: 4, path: "/Applications/Cursor.app/Contents/MacOS/Cursor")
+        #expect(try await fake.scanner(processes: [cursor]).scan("cursor-code-cache")[names[0]]?.codes == [.appRunning])
     }
 }
 
@@ -126,8 +144,40 @@ import Testing
         #expect(try await fake.scanner(processes: [installer]).scan("shipit-vscode").names(.ready).isEmpty)
     }
 
+    /// 没见过真实样本的更新目录，只认安装包，其他列为跳过
+    @Test(arguments: [
+        ("baidu-update", "Library/Application Support/Caches/baidunetdisk-updater/pending"),
+        ("ynote-update", "Library/Application Support/Caches/ynote-desktop-updater/pending"),
+        ("gemini-update", "Library/Caches/com.google.GeminiMacOS/Updates"),
+    ]) func updateFoldersAcceptOnlyPackages(_ rule: String, root: String) async throws {
+        for name in ["App-1.2.zip", "update-info.json", "backup.db", "old/App.app/x", ".hidden.zip"] { try fake.file("\(root)/\(name)") }
+        let result = try await fake.scanner().scan(rule)
+        #expect(result.names(.ready) == ["App-1.2.zip"])
+        #expect(result.names(.blocked) == ["update-info.json", "backup.db", "old"])
+        let installer = RunningProcess(id: 3, path: "/x/Squirrel.framework/Resources/ShipIt")
+        #expect(try await fake.scanner(processes: [installer]).scan(rule).names(.ready).isEmpty)
+    }
+
+    @Test func oldAgyUsedByLauncherIsKept() async throws {
+        for name in ["agy.123.old", "agy.124.old"] { try fake.program(".local/bin/" + name) }
+        try fake.link(".local/bin/agy", to: "agy.123.old")
+        let result = try await fake.scanner().scan("agy-old")
+        #expect(result["agy.123.old"]?.codes == [.currentVersion])
+        #expect(result["agy.124.old"]?.state == .ready)
+    }
+
+    @Test func oneUnreadableAccountDoesNotHideOthers() async throws {
+        let root = "Library/Application Support/TDAppDesktop/users"
+        for name in ["123/Cache", "456/Cache"] { try fake.file("\(root)/\(name)/x") }
+        chmod(fake.path("\(root)/123"), 0)
+        defer { chmod(fake.path("\(root)/123"), 0o700) }
+        let result = try await fake.scanner().scan("tencent-docs-user-cache")
+        #expect(result["123"]?.codes == [.unreadable])
+        #expect(result["456/Cache"]?.state == .ready)
+    }
+
     @Test func onlyOldAgyIsListed() async throws {
-        for name in ["agy", "agy.123.old", "agy.notes", "other.old"] { try fake.file(".local/bin/" + name) }
+        for name in ["agy", "agy.old", "agy.123.old", "agy.notes", "other.old"] { try fake.file(".local/bin/" + name) }
         let result = try await fake.scanner().scan("agy-old")
         #expect(result.items.map(\.name) == ["agy.123.old"])
         #expect(!result.rule.tier.selectedByDefault)
@@ -144,6 +194,17 @@ import Testing
         }
         let results = try await fake.scanner().scan(rules: RuleCatalog.all.filter { $0.tier == .viewOnly }).results
         #expect(results.allSatisfy { $0.items.count == 1 && $0.items[0].state == .reportOnly && $0.items[0].reasons.isEmpty })
+    }
+
+    /// 类型不对时没有统计，不能显示成 0
+    @Test func unmeasuredIsNotZero() async throws {
+        let fake = try FakeHome()
+        try fake.file("elsewhere/x")
+        try fake.link(".android/avd", to: "../elsewhere")
+        let item = try #require(try await fake.scanner().scan("android-avd")["avd"])
+        #expect(item.state == .blocked)
+        #expect(item.codes == [.unexpectedKind])
+        #expect(!item.isSizeComplete)
     }
 
     @Test func partialSizeIsMarked() async throws {

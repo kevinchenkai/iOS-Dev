@@ -39,6 +39,18 @@ import Testing
         #expect(manifest.issues.isEmpty)
     }
 
+    /// 一个候选项的两个处理对象之间有硬链接：占用只算一次，两处都删才释放
+    @Test func hardLinkAcrossTargetsIsCountedOnce() throws {
+        try fake.file("a/x", bytes: 80_000)
+        try fake.directory("b")
+        #expect(Darwin.link(fake.path("a/x"), fake.path("b/x")) == 0)
+        var links = TreeInspector.HardLinks()
+        let inspector = TreeInspector(home: fake.home, policy: PathPolicy(), userID: getuid())
+        let manifests = try ["a", "b"].map { try inspector.inspect(RelativePath($0), expecting: .directory, links: &links) }
+        #expect(manifests.map(\.allocatedBytes) == [81_920, 0])
+        #expect(manifests.map(\.reclaimableBytes) == [0, 81_920])
+    }
+
     @Test func hardLinkOutsideIsNotReclaimable() throws {
         try fake.file("keep/original", bytes: 80_000)
         try fake.file("c/own", bytes: 4096)
@@ -71,8 +83,10 @@ import Testing
     }
 
     @Test(arguments: [
-        ("Versions/A", true), ("./Versions/../Versions/A", true), ("..", true),
+        ("Versions/A", true), ("./Versions/A", true), ("..", true),
         ("../..", false), ("../../c-other", false), ("/usr", false),
+        // 名称后面的 .. 说不清会走到哪里
+        ("Versions/../Versions/A", false), ("up/../../outside", false),
     ]) func linksMayOnlyStayInside(_ target: String, allowed: Bool) throws {
         try fake.file("c/F.framework/Versions/A/F")
         try fake.link("c/F.framework/Current", to: target)

@@ -35,6 +35,12 @@ final class FakeHome {
         try Data(repeating: 7, count: bytes).write(to: URL(filePath: path(relative)))
     }
 
+    /// 能启动的程序：有执行权限
+    func program(_ relative: String, bytes: Int = 4096) throws {
+        try file(relative, bytes: bytes)
+        chmod(path(relative), 0o755)
+    }
+
     func text(_ relative: String, _ content: String) throws {
         try directory((relative as NSString).deletingLastPathComponent)
         try Data(content.utf8).write(to: URL(filePath: path(relative)))

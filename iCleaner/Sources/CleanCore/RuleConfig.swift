@@ -58,11 +58,14 @@ public struct RuleConfig: Sendable, Equatable {
 
     /// 没有配置文件时用默认值；文件存在但读不了也算无效
     public static func load(from home: HomeDirectory) -> Result<RuleConfig, Invalid> {
-        let path = home.path + "/Library/Application Support/iCleaner/config.json"
-        let fd = open(path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW_ANY | O_NONBLOCK)
-        guard fd >= 0 else { return errno == ENOENT ? .success(.standard) : .failure(.unreadable) }
-        let file = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
-        guard let data = try? file.read(upToCount: 64 * 1024 + 1), data.count <= 64 * 1024 else { return .failure(.unreadable) }
+        let data: Data
+        do {
+            data = try home.handle.openDescendant(["Library", "Application Support", "iCleaner"]).readFile("config.json")
+        } catch FileSystemError.notFound {
+            return .success(.standard)
+        } catch {
+            return .failure(.unreadable)
+        }
         do throws(Invalid) { return .success(try RuleConfig(json: data)) } catch { return .failure(error) }
     }
 }
