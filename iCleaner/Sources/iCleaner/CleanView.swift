@@ -1,12 +1,19 @@
 import CleanCore
 import SwiftUI
 
-/// 扫描结果。M2 只读，没有清理按钮。
+/// 扫描结果和勾选。这里不动文件，点“清理…”先演练，再到确认面板。
 struct CleanView: View {
     @Environment(ScanModel.self) private var model
+    @Environment(CleanModel.self) private var clean
 
     var body: some View {
         content
+            .sheet(isPresented: Binding(get: { clean.isPresented }, set: { _ in })) { ConfirmSheet() }
+            .alert("没有保存", isPresented: Binding(get: { model.keepProblem != nil }, set: { if !$0 { model.dismissKeepProblem() } })) {
+                Button("好") { model.dismissKeepProblem() }
+            } message: {
+                Text(model.keepProblem ?? "")
+            }
             .toolbar {
                 if model.isScanning {
                     Button("停止", systemImage: "stop.fill") { model.cancel() }
@@ -34,7 +41,35 @@ struct CleanView: View {
             ContentUnavailableView("扫描失败", systemImage: "exclamationmark.triangle", description: Text(message))
         case .finished(let report):
             ReportList(report: report)
+                .safeAreaInset(edge: .bottom, spacing: 0) { SelectionBar(report: report) }
         }
+    }
+}
+
+/// 已勾选的合计。直接删除和进废纸篓分开写
+private struct SelectionBar: View {
+    let report: ScanReport
+    @Environment(CleanModel.self) private var clean
+
+    var body: some View {
+        let items = clean.selection(in: report)
+        let actions = Dictionary(uniqueKeysWithValues: report.results.map { ($0.rule.id, $0.rule.action) })
+        HStack(spacing: 16) {
+            ForEach([CleanAction.delete, .trash], id: \.self) { action in
+                let chosen = items.filter { actions[$0.ruleID] == action }
+                Text("\(action == .delete ? "直接删除" : "移入废纸篓") \(chosen.count) 项，\(chosen.reduce(0) { $0 + $1.reclaimableBytes }.formattedSize)")
+                    .monospacedDigit()
+                    .foregroundStyle(chosen.isEmpty ? .secondary : .primary)
+            }
+            Spacer()
+            Button("清理…") { clean.rehearse(items) }
+                .buttonStyle(.borderedProminent)
+                .disabled(items.isEmpty)
+                .help("先演练一遍并列出明细，确认后才会动手")
+        }
+        .padding(.horizontal, 20)
+        .padding(.vertical, 10)
+        .background(.bar)
     }
 }
 
@@ -69,7 +104,7 @@ private struct ReportList: View {
                     .font(.title3.weight(.semibold))
                     Text("数字是偏保守的估算；进废纸篓的部分，清空废纸篓后才释放。")
                         .foregroundStyle(.secondary)
-                    Text("扫描时间：\(report.startedAt.formatted(date: .abbreviated, time: .shortened))。现在只能查看，清理功能在下一阶段加入。")
+                    Text("扫描时间：\(report.startedAt.formatted(date: .abbreviated, time: .shortened))")
                         .foregroundStyle(.secondary)
                     if report.configProblem != nil {
                         Label("配置文件无效，已停用所有清理", systemImage: "exclamationmark.triangle.fill")
@@ -82,7 +117,7 @@ private struct ReportList: View {
                 let results = report.results.filter { $0.rule.tier == tier && !isEmpty($0) }
                 if !results.isEmpty {
                     Section {
-                        ForEach(results) { RuleRow(result: $0) }
+                        ForEach(results) { RuleRow(result: $0, keepPaths: report.keepPaths) }
                     } header: {
                         TierHeader(tier: tier, reclaimableBytes: report.reclaimableBytes(in: tier))
                     }
@@ -150,11 +185,18 @@ private struct TierHeader: View {
 
 private struct RuleRow: View {
     let result: RuleResult
+    let keepPaths: [RelativePath]
+    @Environment(CleanModel.self) private var clean
     @State private var isExpanded: Bool
 
-    init(result: RuleResult) {
+    init(result: RuleResult, keepPaths: [RelativePath]) {
         self.result = result
+        self.keepPaths = keepPaths
         _isExpanded = State(initialValue: result.rule.tier == .yourCall && result.items.contains { $0.state == .ready })
+    }
+
+    private func selection(_ item: ScanItem) -> Binding<Bool> {
+        Binding(get: { clean.isSelected(item, tier: result.rule.tier) }, set: { clean.select(item, $0) })
     }
 
     private var summary: String {
@@ -183,9 +225,16 @@ private struct RuleRow: View {
 
     var body: some View {
         DisclosureGroup(isExpanded: $isExpanded) {
-            ForEach(result.items) { ItemRow(item: $0, tier: result.rule.tier) }
+            ForEach(result.items) { ItemRow(item: $0, tier: result.rule.tier, isKeptByUser: !$0.paths.isEmpty && $0.paths.allSatisfy(keepPaths.contains)) }
         } label: {
             HStack(alignment: .firstTextBaseline) {
+                let ready = result.items.filter { $0.state == .ready }
+                if !ready.isEmpty {
+                    // 整条规则一起勾选；只勾了一部分时显示为横线
+                    Toggle(sources: ready.map(selection), isOn: \.self) { Text("勾选\(result.rule.title)的全部") }
+                        .toggleStyle(.checkbox)
+                        .labelsHidden()
+                }
                 VStack(alignment: .leading, spacing: 2) {
                     Text(result.rule.title)
                     Text(result.rule.note)
@@ -205,6 +254,10 @@ private struct RuleRow: View {
 private struct ItemRow: View {
     let item: ScanItem
     let tier: CleanTier
+    /// 是用户自己设的保留，可以取消
+    let isKeptByUser: Bool
+    @Environment(CleanModel.self) private var clean
+    @Environment(ScanModel.self) private var scan
 
     private var symbol: (name: String, color: Color, label: String) {
         switch item.state {
@@ -231,6 +284,11 @@ private struct ItemRow: View {
 
     var body: some View {
         HStack(alignment: .firstTextBaseline) {
+            if item.state == .ready {
+                Toggle(isOn: Binding(get: { clean.isSelected(item, tier: tier) }, set: { clean.select(item, $0) })) { Text("勾选\(item.name)") }
+                    .toggleStyle(.checkbox)
+                    .labelsHidden()
+            }
             Image(systemName: symbol.name)
                 .foregroundStyle(symbol.color)
                 .accessibilityLabel(symbol.label)
@@ -263,7 +321,14 @@ private struct ItemRow: View {
             Text(size)
                 .monospacedDigit()
                 .foregroundStyle(.secondary)
+            if isKeptByUser {
+                Button("取消保留") { scan.setKept(item, false) }
+            } else if tier != .viewOnly, item.state == .ready {
+                Button("始终保留") { scan.setKept(item, true) }
+                    .help("以后扫描都不再列为可清理，随时可以取消")
+            }
         }
+        .controlSize(.small)
     }
 }
 

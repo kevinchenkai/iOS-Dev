@@ -27,7 +27,7 @@ public enum FileSystemError: Error, Equatable {
 }
 
 /// 已打开的目录。所有子项都从这个句柄出发按名称访问，不再用完整路径重新查找，
-/// 所以上级目录中途被替换也不会走到别处。只提供读取元数据的方法。
+/// 所以上级目录中途被替换也不会走到别处。这个文件里只有读取的方法，会修改文件的在 `FileChanges.swift`。
 public final class DirectoryHandle: Sendable {
     let descriptor: Int32
     public let path: String
@@ -56,7 +56,7 @@ public final class DirectoryHandle: Sendable {
     }
 
     /// 按名称访问子项之前都要先过这一关，返回子项的完整路径。`.git` 在任何位置都不碰，连元数据也不读。
-    private func check(_ name: String) throws -> String {
+    func check(_ name: String) throws -> String {
         guard RelativePath.isValid(name) else { throw PathError.invalidComponent(name) }
         let childPath = path + "/" + name
         guard !PathPolicy.isForbiddenName(name) else { throw FileSystemError.offLimits(childPath) }
@@ -164,8 +164,11 @@ public final class DirectoryHandle: Sendable {
         return node.isProgramFile && faccessat(descriptor, name, X_OK, AT_EACCESS | AT_SYMLINK_NOFOLLOW) == 0 ? node.id : nil
     }
 
+    /// 能不能增减里面的条目。移动一个目录时，它自己也要能写
+    var isWritable: Bool { faccessat(descriptor, ".", W_OK | X_OK, AT_EACCESS) == 0 }
+
     /// 读取一个小文件的全部内容，不跟随链接；不是普通文件、不属于当前用户或超过上限都算失败。
-    /// 只用来读 iCleaner 自己的配置和项目的 Gradle 配置。
+    /// 只用来读 iCleaner 自己的配置、日志和项目的 Gradle 配置。
     func readFile(_ name: String, limit: Int = 64 * 1024) throws -> Data {
         let filePath = try check(name)
         let fd = openat(descriptor, name, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK)

@@ -31,7 +31,7 @@ public enum CleanTier: Int, Sendable, CaseIterable {
     public var selectedByDefault: Bool { self == .rebuildable || self == .leftovers }
 }
 
-public enum CleanAction: String, Sendable {
+public enum CleanAction: String, Codable, Sendable {
     /// 没有执行入口
     case reportOnly
     /// 进废纸篓，可找回；清空废纸篓后才释放空间

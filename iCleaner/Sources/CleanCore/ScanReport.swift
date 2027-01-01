@@ -21,7 +21,8 @@ public struct ScanItem: Identifiable, Sendable {
     /// 每个处理对象的完整清单。保留的项不遍历，为空。
     public let manifests: [TreeManifest]
 
-    public var id: String { ruleID + "/" + name }
+    public var id: String { Self.id(rule: ruleID, name: name) }
+    static func id(rule: String, name: String) -> String { rule + "/" + name }
     public var allocatedBytes: Int64 { manifests.reduce(0) { $0 + $1.allocatedBytes } }
     public var reclaimableBytes: Int64 { manifests.reduce(0) { $0 + $1.reclaimableBytes } }
     public var fileCount: Int { manifests.reduce(0) { $0 + $1.fileCount } }
@@ -54,6 +55,8 @@ public struct ScanReport: Sendable {
     public let startedAt: Date
     public let duration: Duration
     public let configProblem: RuleConfig.Invalid?
+    /// 用户设置的“始终保留”
+    public let keepPaths: [RelativePath]
     public let results: [RuleResult]
 
     public var readyItems: [ScanItem] { results.flatMap(\.items).filter { $0.state == .ready } }

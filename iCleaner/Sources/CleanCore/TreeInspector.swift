@@ -29,6 +29,9 @@ public struct TreeManifest: Sendable {
         return !issues.contains { partial.contains($0.code) }
     }
 
+    /// 处理对象自己
+    var node: FileNode { entries[0].node }
+
     public func hasSameContents(as other: TreeManifest) -> Bool {
         target == other.target && ancestors == other.ancestors && entries == other.entries
     }

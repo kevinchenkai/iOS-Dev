@@ -313,6 +313,17 @@ import Testing
         #expect(SystemProcessProvider.snapshot(of: [1, getpid()], calls: calls).isComplete)
     }
 
+    /// 读不全就整个重读，不把几次的结果拼在一起；三次都不全就是不全
+    @Test(arguments: [(1, true, 1), (2, true, 2), (3, true, 3), (4, false, 3)]) func incompleteListIsReadAgain(_ completeAt: Int, isComplete: Bool, reads: Int) {
+        var count = 0
+        let snapshot = SystemProcessProvider.firstComplete {
+            count += 1
+            return ProcessSnapshot(processes: [RunningProcess(id: Int32(count), path: "/x")], isComplete: count == completeAt)
+        }
+        #expect(snapshot.isComplete == isComplete && count == reads)
+        #expect(snapshot.processes.map(\.id) == [Int32(reads)])
+    }
+
     @Test func systemProcessListIsUsable() throws {
         let snapshot = SystemProcessProvider().snapshot()
         let own = try #require(snapshot.processes.first { $0.id == getpid() })

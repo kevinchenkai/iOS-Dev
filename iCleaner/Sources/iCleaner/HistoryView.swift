@@ -1,0 +1,108 @@
+import CleanCore
+import SwiftUI
+
+/// 清理记录，来自审计日志。进了废纸篓的可以放回原处
+struct HistoryView: View {
+    @State private var history: CleanHistory?
+    @State private var problem: String?
+    @State private var restoring: String?
+
+    var body: some View {
+        content
+            .task { await load() }
+            .toolbar {
+                Button("刷新", systemImage: "arrow.clockwise") { Task { await load() } }
+            }
+            .alert("放回原处", isPresented: Binding(get: { problem != nil }, set: { if !$0 { problem = nil } })) {
+                Button("好") { problem = nil }
+            } message: {
+                Text(problem ?? "")
+            }
+    }
+
+    @ViewBuilder private var content: some View {
+        if let history {
+            if history.batches.isEmpty && history.damaged.isEmpty {
+                ContentUnavailableView("还没有清理过", systemImage: "clock.arrow.circlepath", description: Text("每次清理都会在这里留下记录，保留 90 天。"))
+            } else {
+                List {
+                    ForEach(history.batches) { batch in
+                        Section {
+                            ForEach(batch.entries) { row($0) }
+                        } header: {
+                            header(batch)
+                        }
+                    }
+                    if !history.damaged.isEmpty {
+                        Section("读不懂的记录") {
+                            ForEach(history.damaged, id: \.self) { Text($0).foregroundStyle(.secondary) }
+                        }
+                    }
+                }
+            }
+        } else {
+            ProgressView()
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+    }
+
+    private func header(_ batch: CleanHistory.Batch) -> some View {
+        HStack {
+            Text(batch.startedAt.formatted(date: .abbreviated, time: .shortened))
+            Text(batch.kind == .restore ? "放回原处" : "清理")
+            if !batch.isFinished { Text("中途退出").foregroundStyle(.orange) }
+            if batch.wasCancelled { Text("中途停止").foregroundStyle(.secondary) }
+            Spacer()
+            if batch.kind == .clean, let before = batch.availableBefore, let after = batch.availableAfter {
+                Text("剩余空间 \(before.formattedSize) → \(after.formattedSize)")
+                    .monospacedDigit()
+            }
+        }
+    }
+
+    private func row(_ entry: CleanHistory.Entry) -> some View {
+        HStack(alignment: .firstTextBaseline) {
+            let symbol = entry.outcome?.symbol ?? ("questionmark.circle.fill", Color.orange)
+            Image(systemName: symbol.0)
+                .foregroundStyle(symbol.1)
+            VStack(alignment: .leading, spacing: 2) {
+                ItemSummary(item: entry.item)
+                Text([entry.isRestored ? "已放回原处" : entry.outcome?.title, entry.message].compactMap(\.self).joined(separator: "："))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                if entry.canRestore {
+                    Text("在废纸篓里叫：" + entry.moves.map(\.trashName).joined(separator: "、"))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .textSelection(.enabled)
+                }
+            }
+            if entry.canRestore {
+                Button("放回原处") { Task { await restore(entry) } }
+                    .disabled(restoring != nil)
+            }
+        }
+    }
+
+    private func load() async {
+        history = await Self.read()
+        if history == nil { history = CleanHistory.empty; problem = "清理记录读不出来。" }
+    }
+
+    @concurrent
+    private nonisolated static func read() async -> CleanHistory? {
+        try? CleanHistory.load(from: AppEnvironment.make().home)
+    }
+
+    private func restore(_ entry: CleanHistory.Entry) async {
+        restoring = entry.id
+        defer { restoring = nil }
+        do {
+            let result = try await CleanExecutor(environment: AppEnvironment.make()).restore(entry)
+            if result.outcome != .restored { problem = "没有放回：" + (result.message ?? result.outcome.title) }
+        } catch {
+            problem = CleanModel.message(for: error)
+        }
+        await load()
+    }
+}

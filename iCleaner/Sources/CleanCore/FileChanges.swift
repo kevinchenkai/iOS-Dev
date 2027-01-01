@@ -1,0 +1,166 @@
+import Darwin
+import Foundation
+
+// 全项目唯一会修改文件系统的文件，`test.sh` 会检查：
+// - 别处不能出现修改文件的系统调用；
+// - `moveEntry`、`unlinkFile`、`removeEmptyFolder` 只有 `CleanExecutor` 能用；
+// - `makeFolder`、`newFile`、`replaceFile`、`lockFile`、`discardFile` 只有 `AppFolder` 能用，只碰 iCleaner 自己的数据目录。
+
+/// 目录句柄下的一个条目。废纸篓不单独打开，从主目录句柄出发访问，路径里不允许有链接。
+struct EntryPlace: Sendable {
+    let directory: DirectoryHandle
+    let name: String
+    private let isInTrash: Bool
+
+    init(_ directory: DirectoryHandle, _ name: String) {
+        self.directory = directory
+        self.name = name
+        isInTrash = false
+    }
+
+    private init(trashOf home: HomeDirectory, _ name: String) {
+        directory = home.handle
+        self.name = name
+        isInTrash = true
+    }
+
+    static func trash(of home: HomeDirectory, _ name: String) -> EntryPlace { EntryPlace(trashOf: home, name) }
+
+    /// 从句柄出发的路径。只可能是一个名称，或者 `.Trash/` 加一个名称
+    fileprivate func relativePath() throws -> String {
+        _ = try directory.check(name)
+        return isInTrash ? ".Trash/" + name : name
+    }
+
+    func metadata() throws -> FileNode {
+        let relative = try relativePath()
+        if isInTrash { _ = try EntryPlace.checkedTrash(directory) }
+        var st = stat()
+        guard fstatat(directory.descriptor, relative, &st, AT_SYMLINK_NOFOLLOW) == 0 else { throw FileSystemError.current(directory.path + "/" + relative) }
+        return FileNode(st)
+    }
+
+    /// 废纸篓必须是当前用户自己的、同一个卷上的普通目录，而且能写
+    static func checkTrash(of home: HomeDirectory) throws {
+        let node = try checkedTrash(home.handle)
+        guard node.ownerID == getuid(), faccessat(home.handle.descriptor, ".Trash", W_OK | X_OK, AT_EACCESS) == 0 else {
+            throw FileSystemError.permissionDenied(home.path + "/.Trash")
+        }
+    }
+
+    private static func checkedTrash(_ home: DirectoryHandle) throws -> FileNode {
+        let node = try home.metadata(".Trash")
+        guard node.kind == .directory else { throw FileSystemError.notDirectory(home.path + "/.Trash") }
+        guard node.device == home.node.device else { throw FileSystemError.crossesVolume(home.path + "/.Trash") }
+        return node
+    }
+}
+
+// MARK: - 清理
+
+/// 在同一个卷里改名。目标已经存在就失败，两边的路径都不跟随链接。
+func moveEntry(from source: EntryPlace, to destination: EntryPlace) throws {
+    let from = try source.relativePath(), to = try destination.relativePath()
+    guard renameatx_np(
+        source.directory.descriptor, from, destination.directory.descriptor, to,
+        UInt32(RENAME_EXCL | RENAME_NOFOLLOW_ANY)
+    ) == 0 else { throw FileSystemError.current(source.directory.path + "/" + from) }
+}
+
+extension DirectoryHandle {
+    /// 删除一个文件或链接本身。有程序正开着它时，系统会拒绝
+    func unlinkFile(_ name: String) throws {
+        let path = try check(name)
+        guard unlinkat(descriptor, name, AT_NODELETEBUSY) == 0 else { throw FileSystemError.current(path) }
+    }
+
+    /// 移除空目录。里面还有东西时，系统会拒绝
+    func removeEmptyFolder(_ name: String) throws {
+        let path = try check(name)
+        guard unlinkat(descriptor, name, AT_REMOVEDIR) == 0 else { throw FileSystemError.current(path) }
+    }
+}
+
+// MARK: - iCleaner 自己的数据
+
+/// 只能在末尾追加的文件，每次追加都落盘
+final class AppendOnlyFile: Sendable {
+    private let descriptor: Int32
+    private let path: String
+
+    fileprivate init(descriptor: Int32, path: String) {
+        self.descriptor = descriptor
+        self.path = path
+    }
+
+    deinit { close(descriptor) }
+
+    func append(_ data: Data) throws {
+        try writeAll(data, to: descriptor, path: path)
+    }
+}
+
+/// 持有期间别人拿不到同一把锁；进程退出或崩溃时系统自动释放
+final class ExclusiveLock: Sendable {
+    private let descriptor: Int32
+    fileprivate init(descriptor: Int32) { self.descriptor = descriptor }
+    deinit { close(descriptor) }
+}
+
+private func writeAll(_ data: Data, to descriptor: Int32, path: String) throws {
+    try data.withUnsafeBytes { bytes in
+        var written = 0
+        while written < bytes.count {
+            let count = Darwin.write(descriptor, bytes.baseAddress! + written, bytes.count - written)
+            if count < 0, errno == EINTR { continue }
+            guard count > 0 else { throw FileSystemError.current(path) }
+            written += count
+        }
+    }
+    guard fsync(descriptor) == 0 else { throw FileSystemError.current(path) }
+}
+
+extension DirectoryHandle {
+    /// 打开子目录，没有就新建（只有自己能访问）
+    func makeFolder(_ name: String) throws -> DirectoryHandle {
+        let path = try check(name)
+        guard mkdirat(descriptor, name, 0o700) == 0 || errno == EEXIST else { throw FileSystemError.current(path) }
+        return try openChild(name)
+    }
+
+    /// 新建文件，已经存在就失败
+    func newFile(_ name: String) throws -> AppendOnlyFile {
+        let path = try check(name)
+        let fd = openat(descriptor, name, O_WRONLY | O_CREAT | O_EXCL | O_APPEND | O_NOFOLLOW | O_CLOEXEC, 0o600)
+        guard fd >= 0 else { throw FileSystemError.current(path) }
+        return AppendOnlyFile(descriptor: fd, path: path)
+    }
+
+    /// 整个替换：先写好临时文件，再一步换上去，中途出错时原来的内容不变
+    func replaceFile(_ name: String, with data: Data) throws {
+        let path = try check(name)
+        let temporary = name + "." + UUID().uuidString + ".tmp"
+        let file = try newFile(temporary)
+        do {
+            try file.append(data)
+            guard renameat(descriptor, temporary, descriptor, name) == 0 else { throw FileSystemError.current(path) }
+        } catch {
+            unlinkat(descriptor, temporary, 0)
+            throw error
+        }
+    }
+
+    /// 拿不到锁时返回 nil，说明有别的批次正在执行
+    func lockFile(_ name: String) throws -> ExclusiveLock? {
+        let path = try check(name)
+        let fd = openat(descriptor, name, O_RDWR | O_CREAT | O_NOFOLLOW | O_CLOEXEC | O_EXLOCK | O_NONBLOCK, 0o600)
+        if fd < 0, errno == EWOULDBLOCK { return nil }
+        guard fd >= 0 else { throw FileSystemError.current(path) }
+        return ExclusiveLock(descriptor: fd)
+    }
+
+    func discardFile(_ name: String) throws {
+        let path = try check(name)
+        guard unlinkat(descriptor, name, 0) == 0 else { throw FileSystemError.current(path) }
+    }
+}

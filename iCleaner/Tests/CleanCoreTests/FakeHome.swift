@@ -3,7 +3,7 @@ import Foundation
 @testable import CleanCore
 
 /// 临时目录里的假主目录，测试结束后自动清理。所有测试只在这里面造文件。
-final class FakeHome {
+final class FakeHome: Sendable {
     let url: URL
     let home: HomeDirectory
 
@@ -60,12 +60,31 @@ final class FakeHome {
         processes: [RunningProcess] = [], processesComplete: Bool = true,
         hoursLater: Double = 48
     ) -> CleanScanner {
-        CleanScanner(environment: .init(
+        CleanScanner(environment: environment(processes: processes, processesComplete: processesComplete, hoursLater: hoursLater))
+    }
+
+    func environment(processes: [RunningProcess] = [], processesComplete: Bool = true, hoursLater: Double = 48) -> CleanScanner.Environment {
+        .init(
             home: home,
             launcherDirectories: [path(".local/bin"), path(".grok/bin")],
             processes: FakeProcesses(result: ProcessSnapshot(processes: processes, isComplete: processesComplete)),
             now: { Date().addingTimeInterval(hoursLater * 3600) }
-        ))
+        )
+    }
+
+    /// 整个假主目录里每个条目的身份和内容摘要，用来确认“什么都没变”。不含读取不到的时间差异
+    func contents() -> [String: String] {
+        var found: [String: String] = [:]
+        let base = url.deletingLastPathComponent().path
+        for case let name as String in FileManager.default.enumerator(atPath: base)! {
+            var st = stat()
+            lstat(base + "/" + name, &st)
+            let type = st.st_mode & S_IFMT
+            let data = type == S_IFREG ? (FileManager.default.contents(atPath: base + "/" + name) ?? Data()) : Data()
+            let target = type == S_IFLNK ? (try? FileManager.default.destinationOfSymbolicLink(atPath: base + "/" + name)) ?? "" : ""
+            found[name] = "\(type) \(st.st_ino) \(data.hashValue) \(target)"
+        }
+        return found
     }
 
     func config(_ json: String) throws {

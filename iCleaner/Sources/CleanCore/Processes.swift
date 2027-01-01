@@ -48,7 +48,14 @@ public struct SystemProcessProvider: ProcessProvider {
     public init() {}
 
     public func snapshot() -> ProcessSnapshot {
-        Self.snapshot(of: Self.processIDs(), calls: .live())
+        Self.firstComplete { Self.snapshot(of: Self.processIDs(), calls: .live()) }
+    }
+
+    /// 正好有程序在启动时，它的参数可能一时读不到。整个列表重读，最多三次；始终读不全就按不完整返回
+    static func firstComplete(_ read: () -> ProcessSnapshot) -> ProcessSnapshot {
+        var snapshot = read()
+        for _ in 0..<2 where !snapshot.isComplete { snapshot = read() }
+        return snapshot
     }
 
     private static func processIDs() -> [Int32]? {

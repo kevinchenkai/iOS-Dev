@@ -54,6 +54,11 @@ public struct CleanScanner: Sendable {
         rules: [CleanRule] = RuleCatalog.all,
         onProgress: (@Sendable (Int, CleanRule) -> Void)? = nil
     ) async throws -> ScanReport {
+        try scan(rules: rules, only: nil, onProgress: onProgress)
+    }
+
+    /// `only` 不为 nil 时只遍历这些项，其余的不列出；哪些版本要保留仍按整条规则判断
+    private func scan(rules: [CleanRule], only: Set<ScanItem.ID>?, onProgress: (@Sendable (Int, CleanRule) -> Void)? = nil) throws -> ScanReport {
         try Task.checkCancellation()
         guard CloudFiles.disableAutomaticDownload() else { throw ScanError.cloudProtectionUnavailable }
         let clock = ContinuousClock()
@@ -64,12 +69,12 @@ public struct CleanScanner: Sendable {
         for (index, rule) in rules.enumerated() {
             try Task.checkCancellation()
             onProgress?(index, rule)
-            results.append(try pass.scan(rule))
+            results.append(try pass.scan(rule, only: only))
         }
         try Task.checkCancellation()
         return ScanReport(
             startedAt: pass.now, duration: clock.now - start,
-            configProblem: pass.configProblem, results: results
+            configProblem: pass.configProblem, keepPaths: pass.config.keepPaths, results: results
         )
     }
 
@@ -81,7 +86,7 @@ public struct CleanScanner: Sendable {
     @concurrent
     public func recheck(_ approved: [ScanItem]) async throws -> [ScanItem.ID: BlockReason] {
         let ruleIDs = Set(approved.map(\.ruleID))
-        let report = try await scan(rules: RuleCatalog.all.filter { ruleIDs.contains($0.id) })
+        let report = try scan(rules: RuleCatalog.all.filter { ruleIDs.contains($0.id) }, only: Set(approved.map(\.id)))
         let fresh = Dictionary(uniqueKeysWithValues: report.results.flatMap(\.items).map { ($0.id, $0) })
 
         var problems: [ScanItem.ID: BlockReason] = [:]
@@ -127,7 +132,7 @@ private struct Pass {
         gradleProjects = Lazy { [home] in try GradleProjects(home: home) }
     }
 
-    func scan(_ rule: CleanRule) throws -> RuleResult {
+    func scan(_ rule: CleanRule, only: Set<ScanItem.ID>?) throws -> RuleResult {
         func result(_ access: RuleResult.Access, _ reasons: [BlockReason] = [], _ items: [ScanItem] = []) -> RuleResult {
             RuleResult(rule: rule, access: access, reasons: reasons, items: items)
         }
@@ -167,7 +172,7 @@ private struct Pass {
         }
 
         let reasons = rule.tier == .viewOnly ? [] : selection.ruleReasons + ruleProblems(rule)
-        let items = try selection.candidates.map {
+        let items = try selection.candidates.filter { only?.contains(ScanItem.id(rule: rule.id, name: $0.name)) != false }.map {
             try Task.checkCancellation()
             return try evaluate($0, rule: rule, ruleReasons: reasons, idleSince: idleSince)
         }

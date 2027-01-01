@@ -6,19 +6,20 @@ import Foundation
 struct CommandLineTool {
     static let usage = """
     用法：icleaner-cli scan [--json] [--rule <规则 ID>]
-    只扫描，不修改任何文件。
+          icleaner-cli rehearse [--rule <规则 ID>]
+    scan 只扫描；rehearse 扫描后把可清理的项演练一遍。都不修改任何文件，也不写日志。
     """
 
     static func main() async {
         var arguments = Array(CommandLine.arguments.dropFirst())
-        guard arguments.first == "scan" else { fail(usage) }
+        guard let command = arguments.first, ["scan", "rehearse"].contains(command) else { fail(usage) }
         arguments.removeFirst()
 
         var asJSON = false
         var rules = RuleCatalog.all
         while !arguments.isEmpty {
             switch arguments.removeFirst() {
-            case "--json":
+            case "--json" where command == "scan":
                 asJSON = true
             case "--rule":
                 guard let id = arguments.first, let rule = RuleCatalog.all.first(where: { $0.id == id }) else {
@@ -33,6 +34,7 @@ struct CommandLineTool {
 
         do {
             let report = try await CleanScanner(environment: .live()).scan(rules: rules)
+            guard command == "scan" else { return print(describe(try await CleanExecutor(environment: .live()).run(report.readyItems))) }
             print(asJSON ? String(decoding: try report.json(), as: UTF8.self) : describe(report))
         } catch {
             fail("扫描失败：\(error)")
@@ -42,6 +44,13 @@ struct CommandLineTool {
     static func fail(_ message: String) -> Never {
         FileHandle.standardError.write(Data((message + "\n").utf8))
         exit(2)
+    }
+
+    static func describe(_ report: CleanReport) -> String {
+        report.items.map { item in
+            let action = item.item.action == .delete ? "直接删除" : "废纸篓"
+            return "\(item.outcome == .wouldClean ? "通过" : "跳过") [\(action)] \(item.item.title)　\(item.item.name)" + (item.message.map { "（\($0)）" } ?? "")
+        }.joined(separator: "\n")
     }
 
     static func describe(_ report: ScanReport) -> String {

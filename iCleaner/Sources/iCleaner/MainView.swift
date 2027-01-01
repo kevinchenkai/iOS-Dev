@@ -28,10 +28,9 @@ enum SidebarSection: String, CaseIterable, Identifiable {
 
     var placeholder: String {
         switch self {
-        case .overview, .clean: ""
+        case .overview, .clean, .history: ""
         case .report: "只列出大小和删除代价，不提供删除。M4 完成。"
         case .growth: "对比两次扫描，指出哪个目录变大了。M4 完成。"
-        case .history: "每次清理的审计日志。M3 完成。"
         }
     }
 }
@@ -54,7 +53,9 @@ struct MainView: View {
                     OverviewView()
                 case .clean:
                     CleanView()
-                case .report, .growth, .history:
+                case .history:
+                    HistoryView()
+                case .report, .growth:
                     ContentUnavailableView(
                         selection.title,
                         systemImage: selection.symbol,

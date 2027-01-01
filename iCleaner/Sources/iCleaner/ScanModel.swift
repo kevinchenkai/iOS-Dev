@@ -47,6 +47,21 @@ final class ScanModel {
         }
     }
 
+    /// 始终保留或取消保留，写进配置后重新扫描
+    private(set) var keepProblem: String?
+
+    func setKept(_ item: ScanItem, _ isKept: Bool) {
+        do {
+            let home = try AppEnvironment.make().home
+            if isKept { try RuleConfig.keep(item.paths, in: home) } else { try RuleConfig.stopKeeping(item.paths, in: home) }
+            start()
+        } catch {
+            keepProblem = error is RuleConfig.Invalid ? "现有的配置文件有问题，没有修改。" : "配置文件写不进去。"
+        }
+    }
+
+    func dismissKeepProblem() { keepProblem = nil }
+
     func cancel() {
         task?.cancel()
     }
@@ -61,7 +76,7 @@ final class ScanModel {
 
     @concurrent
     private nonisolated static func scan(onProgress: @escaping @Sendable (Int, CleanRule) -> Void) async throws -> ScanReport {
-        try await CleanScanner(environment: .live()).scan(onProgress: onProgress)
+        try await CleanScanner(environment: AppEnvironment.make()).scan(onProgress: onProgress)
     }
 
     private func showProgress(_ title: String, step: Int, of id: Int) {

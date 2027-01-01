@@ -71,6 +71,13 @@ public struct FileNode: Hashable, Sendable {
     /// 可能是程序：普通文件、不为空、内容在本机。能不能执行要另外问系统，只看权限位不知道对谁有效。
     var isProgramFile: Bool { kind == .file && size > 0 && !isCloudPlaceholder }
 
+    /// 还是原来那个对象，内容也没变。改名和删掉另一个硬链接都会更新状态变更时间，所以不比较它；
+    /// `removedLinks` 是已经删掉的硬链接个数。
+    func isSameObject(as other: FileNode, removedLinks: Int = 0) -> Bool {
+        id == other.id && kind == other.kind && size == other.size && ownerID == other.ownerID && flags == other.flags
+            && modified == other.modified && linkCount == other.linkCount - removedLinks
+    }
+
     /// 修改时间可以随意改（解压时常恢复成旧时间），状态变更时间不行，取较晚的一个
     public var latestChange: Timestamp { max(modified, changed) }
 }
