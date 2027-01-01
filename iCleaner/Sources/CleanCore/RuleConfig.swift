@@ -12,7 +12,12 @@ public struct RuleConfig: Sendable, Equatable {
         /// 对这条规则不起作用的设置。不能默默忽略，否则会以为保护已生效。
         case notApplicable(String)
         case badPath(String)
+        /// 再写就超过能读的大小了
+        case tooLarge
     }
+
+    /// 读和写用同一个上限，免得写进去之后自己读不了
+    static let sizeLimit = 64 * 1024
 
     public private(set) var disabledRules: Set<String> = []
     public private(set) var minIdleHours: [String: Int] = [:]
@@ -46,7 +51,7 @@ public struct RuleConfig: Sendable, Equatable {
         }
 
         for path in try Self.value(object, "keepPaths", default: [String]()) {
-            guard path.utf8.starts(with: "~/".utf8), let relative = try? RelativePath(String(path.unicodeScalars.dropFirst(2))) else { throw .badPath(path) }
+            guard let relative = RelativePath(displayPath: path) else { throw .badPath(path) }
             keepPaths.append(relative)
         }
     }
@@ -99,7 +104,7 @@ public struct RuleConfig: Sendable, Equatable {
     public static func load(from home: HomeDirectory) -> Result<RuleConfig, Invalid> {
         let data: Data
         do {
-            data = try home.handle.openDescendant(["Library", "Application Support", "iCleaner"]).readFile("config.json")
+            data = try home.handle.openDescendant(["Library", "Application Support", "iCleaner"]).readFile("config.json", limit: sizeLimit)
         } catch FileSystemError.notFound {
             return .success(.standard)
         } catch {

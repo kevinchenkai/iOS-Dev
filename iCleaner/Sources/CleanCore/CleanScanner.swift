@@ -74,7 +74,7 @@ public struct CleanScanner: Sendable {
         try Task.checkCancellation()
         return ScanReport(
             startedAt: pass.now, duration: clock.now - start,
-            configProblem: pass.configProblem, keepPaths: pass.config.keepPaths, results: results
+            configProblem: pass.configProblem, config: pass.config, results: results
         )
     }
 
@@ -85,6 +85,11 @@ public struct CleanScanner: Sendable {
     /// 并自己从主目录逐级打开，核对 `ancestors` 和每个条目仍与清单一致（见方案 4.1）。
     @concurrent
     public func recheck(_ approved: [ScanItem]) async throws -> [ScanItem.ID: BlockReason] {
+        try review(approved).problems
+    }
+
+    /// 复核，并返回这次判断所依据的配置。动手前要确认配置还是这一份，否则刚收紧的设置会被漏掉
+    func review(_ approved: [ScanItem]) throws -> (problems: [ScanItem.ID: BlockReason], config: RuleConfig) {
         let ruleIDs = Set(approved.map(\.ruleID))
         let report = try scan(rules: RuleCatalog.all.filter { ruleIDs.contains($0.id) }, only: Set(approved.map(\.id)))
         let fresh = Dictionary(uniqueKeysWithValues: report.results.flatMap(\.items).map { ($0.id, $0) })
@@ -102,7 +107,7 @@ public struct CleanScanner: Sendable {
                 problems[item.id] = BlockReason(.changedSinceScan)
             }
         }
-        return problems
+        return (problems, report.config)
     }
 }
 

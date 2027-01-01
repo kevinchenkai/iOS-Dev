@@ -70,8 +70,8 @@ struct HistoryView: View {
                 Text([entry.isRestored ? "已放回原处" : entry.outcome?.title, entry.message].compactMap(\.self).joined(separator: "："))
                     .font(.caption)
                     .foregroundStyle(.secondary)
-                if entry.canRestore {
-                    Text("在废纸篓里叫：" + entry.moves.map(\.trashName).joined(separator: "、"))
+                if let note = note(entry) {
+                    Text(note)
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .textSelection(.enabled)
@@ -81,6 +81,15 @@ struct HistoryView: View {
                 Button("放回原处") { Task { await restore(entry) } }
                     .disabled(restoring != nil)
             }
+        }
+    }
+
+    private func note(_ entry: CleanHistory.Entry) -> String? {
+        switch entry.recovery {
+        case .possible: "在废纸篓里叫：" + entry.moves.map(\.trashName).joined(separator: "、")
+        case .lost: "有内容已经不在废纸篓里，不能放回"
+        case .unknown: "看不到东西现在在哪，可能没有权限"
+        case .nothing, .done: nil
         }
     }
 
@@ -98,8 +107,13 @@ struct HistoryView: View {
         restoring = entry.id
         defer { restoring = nil }
         do {
-            let result = try await CleanExecutor(environment: AppEnvironment.make()).restore(entry)
-            if result.outcome != .restored { problem = "没有放回：" + (result.message ?? result.outcome.title) }
+            let report = try await CleanExecutor(environment: AppEnvironment.make()).restore(entry)
+            let logNote = report.logFailed ? "清理记录写不进去，这次的结果没有记下来。" : nil
+            switch report.items[0].outcome {
+            case .restored: problem = logNote.map { "已经放回原处，不用再放一次。" + $0 }
+            case .partial: problem = "只放回了一部分：" + (report.items[0].message ?? "") + "。" + (logNote ?? "")
+            case let outcome: problem = "没有放回：" + (report.items[0].message ?? outcome.title) + "。" + (logNote ?? "")
+            }
         } catch {
             problem = CleanModel.message(for: error)
         }

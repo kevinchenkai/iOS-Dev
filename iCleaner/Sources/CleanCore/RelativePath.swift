@@ -22,6 +22,12 @@ public struct RelativePath: Hashable, Sendable, CustomStringConvertible {
         try self.init(pathComponents(string, omittingEmpty: false))
     }
 
+    /// 界面、配置和日志里的写法，必须以 `~/` 开头
+    init?(displayPath: String) {
+        guard displayPath.utf8.starts(with: "~/".utf8) else { return nil }
+        try? self.init(String(displayPath.unicodeScalars.dropFirst(2)))
+    }
+
     public func appending(_ name: String) throws -> RelativePath {
         try RelativePath(components + [name])
     }

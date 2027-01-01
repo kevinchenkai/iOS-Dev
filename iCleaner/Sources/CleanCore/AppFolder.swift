@@ -5,6 +5,7 @@ import Foundation
 struct AppFolder {
     private static let location = ["Library", "Application Support"]
     private static let logDays = 90.0
+    private static let logSizeLimit = 16 * 1024 * 1024
     private let folder: DirectoryHandle
 
     /// 没有就新建
@@ -19,7 +20,8 @@ struct AppFolder {
 
     // MARK: 执行锁
 
-    func lock() throws -> ExclusiveLock? { try folder.lockFile("execution.lock") }
+    /// 返回 nil 说明有别的批次正在执行
+    func lock() throws -> ExclusiveLock? { try folder.lockFile("execution.lock", waits: false) }
 
     // MARK: 审计日志
 
@@ -34,16 +36,20 @@ struct AppFolder {
         let logs: DirectoryHandle
         do { logs = try folder.openChild("logs") } catch FileSystemError.notFound { return [] }
         return try logs.entryNames().filter { Self.date(ofLog: $0) != nil }.reversed().map { name in
-            (name, { try logs.readFile(name, limit: 16 * 1024 * 1024) })
+            (name, { try logs.readFile(name, limit: Self.logSizeLimit) })
         }
     }
 
-    /// 只认自己起的文件名，别的一概不动
+    /// 只清确实是自己写的、而且确实过期的：文件名、内容里的时间和文件最近的变动都要超过期限。
+    /// 读不懂的留着，在清理记录里会列出来
     func discardOldLogs(now: Date) throws {
-        let logs = try folder.makeFolder("logs")
+        func isOld(_ date: Date) -> Bool { now.timeIntervalSince(date) > Self.logDays * 24 * 3600 }
+        let logs = try folder.openChild("logs")
         for name in try logs.entryNames() {
-            guard let date = Self.date(ofLog: name), now.timeIntervalSince(date) > Self.logDays * 24 * 3600,
-                  try logs.metadata(name).kind == .file else { continue }
+            guard let date = Self.date(ofLog: name), isOld(date),
+                  let node = try? logs.metadata(name), node.kind == .file, isOld(node.latestChange.date),
+                  let data = try? logs.readFile(name, limit: Self.logSizeLimit), CleanHistory.isLog(name, data),
+                  try logs.metadata(name) == node else { continue }
             try logs.discardFile(name)
         }
     }
@@ -64,9 +70,14 @@ struct AppFolder {
 
     /// 在配置里增加或去掉保留路径，其他设置原样不动。现有配置无效时不改，以免盖掉用户写的内容。
     func changeKeepPaths(adding added: [RelativePath] = [], removing removed: [RelativePath] = []) throws {
+        // 从读到写都拿着锁，同时来的另一次修改等这次写完再读，不会互相盖掉
+        let lock = try folder.lockFile("config.lock", waits: true)
+        defer { withExtendedLifetime(lock) {} }
+        let before = try configNode()
+
         var object: [String: Any] = ["version": 1]
         do {
-            let data = try folder.readFile("config.json")
+            let data = try folder.readFile("config.json", limit: RuleConfig.sizeLimit)
             _ = try RuleConfig(json: data)
             object = try JSONSerialization.jsonObject(with: data) as? [String: Any] ?? object
         } catch FileSystemError.notFound {}
@@ -75,11 +86,20 @@ struct AppFolder {
         paths.removeAll { removed.map(\.displayPath).contains($0) }
         paths += added.map(\.displayPath).filter { !paths.contains($0) }
         object["keepPaths"] = paths
-        let data = try JSONSerialization.data(withJSONObject: object, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes])
+        let compact: JSONSerialization.WritingOptions = [.sortedKeys, .withoutEscapingSlashes]
+        var data = try JSONSerialization.data(withJSONObject: object, options: compact.union(.prettyPrinted))
+        if data.count > RuleConfig.sizeLimit { data = try JSONSerialization.data(withJSONObject: object, options: compact) }
+        guard data.count <= RuleConfig.sizeLimit else { throw RuleConfig.Invalid.tooLarge }
         // 写进去之前先确认自己读得懂，而且保护确实生效
         let result = try RuleConfig(json: data)
         guard added.allSatisfy(result.keepPaths.contains) else { throw RuleConfig.Invalid.malformed("keepPaths") }
+        // 手动编辑不会等锁。读过之后文件又变了，就不覆盖
+        guard try configNode() == before else { throw FileSystemError.changed(folder.path + "/config.json") }
         try folder.replaceFile("config.json", with: data)
+    }
+
+    private func configNode() throws -> FileNode? {
+        do { return try folder.metadata("config.json") } catch FileSystemError.notFound { return nil }
     }
 }
 

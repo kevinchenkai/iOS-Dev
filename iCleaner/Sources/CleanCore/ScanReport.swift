@@ -55,9 +55,12 @@ public struct ScanReport: Sendable {
     public let startedAt: Date
     public let duration: Duration
     public let configProblem: RuleConfig.Invalid?
-    /// 用户设置的“始终保留”
-    public let keepPaths: [RelativePath]
+    /// 这次扫描用的配置
+    let config: RuleConfig
     public let results: [RuleResult]
+
+    /// 用户设置的“始终保留”
+    public var keepPaths: [RelativePath] { config.keepPaths }
 
     public var readyItems: [ScanItem] { results.flatMap(\.items).filter { $0.state == .ready } }
 

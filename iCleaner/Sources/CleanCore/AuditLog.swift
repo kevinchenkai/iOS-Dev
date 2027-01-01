@@ -38,6 +38,19 @@ public struct AuditLine: Codable, Sendable, Equatable {
         public let allocatedBytes: Int64
         public let reclaimableBytes: Int64
         public let fileCount: Int
+
+        var rule: CleanRule? { RuleCatalog.all.first { ScanItem.id(rule: $0.id, name: name) == id && $0.action == action } }
+
+        /// 处理对象的位置。日志只是数据：路径不属于这条规则、写法对不上或者在禁区里时为 nil，这时不能据此访问磁盘
+        var targets: [RelativePath]? {
+            guard let rule, rule.action != .reportOnly else { return nil }
+            let root = rule.root.components
+            let targets = paths.compactMap(RelativePath.init(displayPath:))
+            guard targets.count == paths.count, targets.allSatisfy({ path in
+                path.components.count > root.count && path.components.starts(with: root) && PathPolicy().denial(for: path) == nil
+            }), rule.couldList(name, targets: targets.map { Array($0.components.dropFirst(root.count)) }) else { return nil }
+            return targets
+        }
     }
 
     /// 一次移动：原来在哪，在废纸篓里叫什么，以及它的身份
@@ -90,8 +103,45 @@ struct AuditLogFile: AuditSink {
     }
 }
 
+/// 移走的那个对象现在在哪。按身份确认，不看名称
+enum Whereabouts {
+    case original, trash
+    /// 两边都没有，或者名称下已经是别的东西
+    case gone
+    /// 有一边读不出来
+    case unknown
+}
+
+extension AuditLine.Move {
+    /// 调用前路径必须已经核对过（见 `AuditLine.Item.targets`）
+    func whereabouts(in home: HomeDirectory) -> Whereabouts {
+        func isHere(_ node: () throws -> FileNode) -> Bool? {
+            do { return try node().id == id } catch FileSystemError.notFound { return false } catch { return nil }
+        }
+        guard let path = RelativePath(displayPath: path) else { return .unknown }
+        let isInPlace = isHere { try home.handle.openDescendant(path.components.dropLast()).metadata(path.components.last!) }
+        if isInPlace == true { return .original }
+        let isInTrash = isHere { try EntryPlace.trash(of: home, trashName).metadata() }
+        if isInTrash == true { return .trash }
+        return isInPlace == nil || isInTrash == nil ? .unknown : .gone
+    }
+}
+
 /// 从审计日志还原出来的清理记录。只读。
 public struct CleanHistory: Sendable {
+    /// 能不能放回原处。看的是东西现在在哪，不只看日志怎么写
+    public enum Recovery: Sendable {
+        /// 没有移走过东西
+        case nothing
+        /// 都找得到，至少有一部分还在废纸篓里
+        case possible
+        /// 已经全部回到原处
+        case done
+        /// 有一部分已经不在了。同一组的东西缺一不可，所以不放回
+        case lost
+        case unknown
+    }
+
     public struct Entry: Identifiable, Sendable {
         public let batch: String
         public let item: AuditLine.Item
@@ -100,11 +150,12 @@ public struct CleanHistory: Sendable {
         public internal(set) var message: String?
         public internal(set) var moves: [AuditLine.Move] = []
         public internal(set) var removedFiles = 0
-        /// 之后已经放回原处
-        public internal(set) var isRestored = false
+        public internal(set) var recovery = Recovery.nothing
 
-        public var id: String { batch + "/" + item.id }
-        public var canRestore: Bool { !isRestored && !moves.isEmpty && (outcome == .trashed || outcome == .partial || outcome == nil) && item.action == .trash }
+        public var id: String { Self.id(batch: batch, item: item.id) }
+        static func id(batch: String, item: String) -> String { batch + "/" + item }
+        public var canRestore: Bool { recovery == .possible }
+        public var isRestored: Bool { recovery == .done }
     }
 
     public struct Batch: Identifiable, Sendable {
@@ -120,10 +171,12 @@ public struct CleanHistory: Sendable {
     }
 
     public let batches: [Batch]
-    /// 读不懂的日志文件
+    /// 读不懂，或者前后矛盾的日志文件。里面写的位置一概不去看
     public let damaged: [String]
 
     public static let empty = CleanHistory(batches: [], damaged: [])
+
+    func entry(_ id: String) -> Entry? { batches.lazy.flatMap(\.entries).first { $0.id == id } }
 
     public static func load(from home: HomeDirectory) throws -> CleanHistory {
         let folder: AppFolder
@@ -132,24 +185,48 @@ public struct CleanHistory: Sendable {
         for log in try folder.logs() {
             if let batch = (try? log.read()).flatMap({ batch(log.name, $0) }) { batches.append(batch) } else { damaged.append(log.name) }
         }
-        let restored = Set(batches.filter { $0.kind == .restore }.flatMap { batch in
-            batch.entries.filter { $0.outcome == .restored }.map { (batch.source ?? "") + "/" + $0.item.id }
-        })
-        for index in batches.indices where batches[index].kind == .clean {
-            for entry in batches[index].entries.indices { batches[index].entries[entry].isRestored = restored.contains(batches[index].entries[entry].id) }
+
+        // 只有清理记录能放回；放回的记录用来判断那次清理后来怎么样了
+        var restored: Set<String> = [], attempted: Set<String> = []
+        for batch in batches where batch.kind == .restore {
+            for entry in batch.entries {
+                let source = Entry.id(batch: batch.source ?? "", item: entry.item.id)
+                if entry.outcome == .restored { restored.insert(source) }
+                if entry.outcome == nil || entry.outcome == .partial { attempted.insert(source) }
+            }
         }
-        // 中途退出的只核对现状，不自动重做
-        for index in batches.indices {
-            for entry in batches[index].entries.indices where batches[index].entries[entry].outcome == nil {
-                batches[index].entries[entry].message = interruption(batches[index].entries[entry].item.paths, home: home)
+        for batch in batches.indices {
+            for index in batches[batch].entries.indices {
+                let entry = batches[batch].entries[index]
+                let places = entry.moves.map { $0.whereabouts(in: home) }
+                if batches[batch].kind == .clean, !places.isEmpty {
+                    batches[batch].entries[index].recovery = if restored.contains(entry.id) { .done }
+                        else if places.contains(.unknown) { .unknown }
+                        else if places.contains(.gone) { .lost }
+                        else if places.contains(.trash) { .possible }
+                        else if entry.outcome == nil, !attempted.contains(entry.id) { .nothing }
+                        else { .done }
+                }
+                // 中途退出的只核对现状，不自动重做
+                if entry.outcome == nil {
+                    batches[batch].entries[index].message = "处理到这里时中途退出了。" + (places.isEmpty ? remains(of: entry.item, in: home) : summary(places))
+                }
             }
         }
         return CleanHistory(batches: batches, damaged: damaged)
     }
 
-    private static func interruption(_ paths: [String], home: HomeDirectory) -> String {
-        let existing = paths.map { path -> Bool? in
-            guard let path = try? RelativePath(Array(pathComponents(path).dropFirst())) else { return nil }
+    private static func summary(_ places: [Whereabouts]) -> String {
+        if places.contains(.unknown) { "东西在哪现在无法确认" }
+            else if places.contains(.gone) { "有内容既不在原处，也不在废纸篓里" }
+            else if !places.contains(.trash) { "东西都在原处" }
+            else if !places.contains(.original) { "东西都在废纸篓里" }
+            else { "一部分在原处，一部分在废纸篓里" }
+    }
+
+    /// 直接删除到一半退出的，看看还剩什么
+    private static func remains(of item: AuditLine.Item, in home: HomeDirectory) -> String {
+        let existing = (item.targets ?? []).map { path -> Bool? in
             do {
                 _ = try home.handle.openDescendant(path.components.dropLast()).metadata(path.components.last!)
                 return true
@@ -159,13 +236,17 @@ public struct CleanHistory: Sendable {
                 return nil
             }
         }
-        let state = if existing.contains(nil) { "原位置现在无法确认" }
+        return if existing.isEmpty || existing.contains(nil) { "原位置现在无法确认" }
             else if existing.allSatisfy({ $0 == true }) { "原位置还在，里面的内容可能已经少了一部分" }
             else if existing.allSatisfy({ $0 == false }) { "原位置已经没有了" }
             else { "原位置只剩一部分" }
-        return "处理到这里时中途退出了。" + state
     }
 
+    // MARK: 读日志
+
+    static func isLog(_ name: String, _ data: Data) -> Bool { batch(name, data) != nil }
+
+    /// 还原一批。前后必须完全对得上，有一处矛盾就整份不认：之后会按里面的位置去看磁盘、放回东西
     private static func batch(_ name: String, _ data: Data) -> Batch? {
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
@@ -173,25 +254,70 @@ public struct CleanHistory: Sendable {
         let lines = data.split(separator: UInt8(ascii: "\n"))
         let complete = data.last == UInt8(ascii: "\n") ? lines[...] : lines.dropLast()
         let parsed = complete.compactMap { try? decoder.decode(AuditLine.self, from: $0) }
-        guard parsed.count == complete.count, let plan = parsed.first, plan.event == .plan, let items = plan.items, let kind = plan.kind else { return nil }
+        guard parsed.count == complete.count, let plan = parsed.first, plan.event == .plan, let items = plan.items, let kind = plan.kind,
+              let named = AppFolder.date(ofLog: name), abs(plan.time.timeIntervalSince(named)) <= 1,
+              Set(items.map(\.id)).count == items.count, items.allSatisfy({ $0.rule != nil }),
+              kind == .clean || items.count == 1 && plan.source != nil else { return nil }
 
         var batch = Batch(
             id: name, startedAt: plan.time, kind: kind,
             entries: items.map { Entry(batch: name, item: $0, outcome: .notStarted) }, availableBefore: plan.availableBytes, source: plan.source
         )
+        // 每一项最多一次开始、一次结果，做完一项才轮到下一项
+        var started: Int?, closed: Set<Int> = []
         for line in parsed.dropFirst() {
+            guard !batch.isFinished else { return nil }
             if line.event == .finish {
+                guard started == nil else { return nil }
                 batch.isFinished = true
                 batch.wasCancelled = line.cancelled ?? false
                 batch.availableAfter = line.availableBytes
                 continue
             }
-            guard let index = batch.entries.firstIndex(where: { $0.item.id == line.item }) else { return nil }
-            batch.entries[index].outcome = line.event == .start ? nil : line.outcome
-            batch.entries[index].message = line.message
-            batch.entries[index].moves = line.moves ?? []
-            batch.entries[index].removedFiles = line.removedFiles ?? 0
+            guard let index = items.firstIndex(where: { $0.id == line.item }), !closed.contains(index) else { return nil }
+            let moves = line.moves ?? []
+            switch line.event {
+            case .start:
+                guard started == nil, canStart(items[index], moves, kind) else { return nil }
+                started = index
+                batch.entries[index].outcome = nil
+            case .result:
+                guard started == nil || started == index, let outcome = line.outcome,
+                      isPossible(outcome, of: items[index], kind, started: started == index ? batch.entries[index].moves : nil, moves) else { return nil }
+                started = nil
+                closed.insert(index)
+                batch.entries[index].outcome = outcome
+                batch.entries[index].message = line.message
+                batch.entries[index].removedFiles = line.removedFiles ?? 0
+            case .plan, .finish: return nil
+            }
+            batch.entries[index].moves = moves
         }
         return batch
+    }
+
+    /// 清理时要移的正好是计划里的那些；放回时可以只是其中一部分，其余的本来就在原处
+    private static func canStart(_ item: AuditLine.Item, _ moves: [AuditLine.Move], _ kind: AuditLine.Kind) -> Bool {
+        guard item.targets != nil else { return false }
+        guard item.action == .trash else { return kind == .clean && moves.isEmpty }
+        let paths = moves.map(\.path)
+        return Set(paths).count == paths.count && Set(moves.map(\.trashName)).count == moves.count
+            && moves.allSatisfy { RelativePath.isValid($0.trashName) && !PathPolicy.isForbiddenName($0.trashName) }
+            && (kind == .clean ? paths == item.paths : !paths.isEmpty && Set(paths).isSubset(of: item.paths))
+    }
+
+    /// 结果要和开始时写的对得上。`started` 为 nil 表示没有动过手
+    private static func isPossible(
+        _ outcome: CleanOutcome, of item: AuditLine.Item, _ kind: AuditLine.Kind, started: [AuditLine.Move]?, _ moves: [AuditLine.Move]
+    ) -> Bool {
+        switch outcome {
+        case .trashed: kind == .clean && item.action == .trash && started == moves
+        case .restored: kind == .restore && started == moves
+        case .deleted: item.action == .delete && started != nil && moves.isEmpty
+        case .partial: started.map { all in moves.allSatisfy(all.contains) } ?? false
+        case .failed: started != nil && moves.isEmpty
+        case .skipped: moves.isEmpty
+        case .wouldClean, .notStarted: false
+        }
     }
 }

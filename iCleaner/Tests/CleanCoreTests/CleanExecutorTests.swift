@@ -110,7 +110,7 @@ import Testing
 
         let entry = try #require(try CleanHistory.load(from: fake.home).batches.first?.entries.first)
         #expect(entry.outcome == .trashed && entry.canRestore)
-        #expect(try await executor().restore(entry).outcome == .restored)
+        #expect(try await executor().restore(entry).items[0].outcome == .restored)
         #expect(try trashNames().isEmpty)
         #expect(fake.contents().filter { !$0.key.contains("iCleaner") } == before)
 
@@ -118,7 +118,7 @@ import Testing
         let history = try CleanHistory.load(from: fake.home)
         let original = try #require(history.batches.first { $0.kind == .clean }?.entries.first)
         #expect(original.isRestored && !original.canRestore)
-        #expect(try await executor().restore(original).outcome == .skipped)
+        #expect(try await executor().restore(original).items[0].outcome == .skipped)
         #expect(try await ready("claude-cli-versions").count == 1)
     }
 
@@ -316,6 +316,95 @@ import Testing
         #expect(try trashNames() == ["Claude CLI 旧版本 2.1.1@abc"])
     }
 
+    /// 移前一个的时候，后一个里面冒出没确认过的文件；或者核对完、移动之前才冒出来。都不能跟着进废纸篓
+    @Test(arguments: [false, true], ["add", "remove", "edit"]) func laterTargetIsCheckedAgain(_ isLastMoment: Bool, change: String) async throws {
+        try claudeVersions()
+        let items = try await ready("claude-cli-versions")
+        let once = Once(), fake = fake, folder = "\(Self.versions)/bundles/2.1.1@abc/bin"
+        let report = try await executor { step in
+            guard case .moving(let path) = step, path.components.contains("bundles") == isLastMoment else { return }
+            once {
+                switch change {
+                case "add": try fake.text(folder + "/new", "new")
+                case "remove": try FileManager.default.removeItem(atPath: fake.path(folder + "/claude"))
+                default: try fake.text(folder + "/claude", "changed")
+                }
+            }
+        }.run(items, mode: .real)
+        #expect(report.items.map(\.outcome) == [.failed])
+        #expect(report.items[0].message?.hasSuffix("已恢复原状") == true)
+        #expect(try trashNames().isEmpty)
+        #expect(exists("\(Self.versions)/2.1.1") && exists(folder))
+        #expect(exists(folder + "/new") == (change == "add"))
+    }
+
+    /// 退回时，废纸篓里的已经被换成别的东西：不能把它当成刚移走的那个搬回去
+    @Test(arguments: [false, true]) func rollbackOnlyMovesWhatWasMoved(_ isRightAfterMove: Bool) async throws {
+        try claudeVersions()
+        let items = try await ready("claude-cli-versions")
+        let once = Once(), fake = fake, link = ".Trash/Claude CLI 旧版本 2.1.1"
+        let report = try await executor { step in
+            let isMoment = switch step {
+            case .moved: isRightAfterMove
+            case .moving(let path): !isRightAfterMove && path.components.contains("bundles")
+            default: false
+            }
+            guard isMoment else { return }
+            once {
+                try FileManager.default.moveItem(atPath: fake.path(link), toPath: fake.path("aside"))
+                try fake.text(link, "unrelated")
+                if !isRightAfterMove { try fake.text(link + "@abc", "user") }
+            }
+        }.run(items, mode: .real)
+        #expect(report.items.map(\.outcome) == [.partial])
+        #expect(report.items[0].message?.contains("请自己核对") == true)
+        #expect(try String(contentsOfFile: fake.path(link), encoding: .utf8) == "unrelated")
+        #expect(exists("aside") && !exists("\(Self.versions)/2.1.1") && exists("\(Self.versions)/bundles/2.1.1@abc/bin/claude"))
+        // 记录里留着对不上的那个，不能一键放回
+        let entry = try #require(try CleanHistory.load(from: fake.home).batches.first?.entries.first)
+        #expect(entry.outcome == .partial && entry.recovery == .lost && entry.moves.count == 1)
+    }
+
+    /// 复核之后、动手之前收紧了设置
+    @Test(arguments: [
+        #"{"version":1,"disabledRules":["RULE"]}"#, #"{"version":1,"minIdleHours":{"RULE":9000}}"#, #"{"version":1,"keepPaths":["~/elsewhere"]}"#, "{}",
+    ], ["npm-cacache", "claude-cli-versions"]) func configChangeStopsTheItem(_ config: String, rule: String) async throws {
+        try npmCache()
+        try claudeVersions()
+        let items = try await ready(rule)
+        #expect(items.count == 1)
+        let before = fake.contents(), once = Once(), fake = fake
+        let report = try await executor { if case .checked = $0 { once { try fake.config(config.replacing("RULE", with: rule)) } } }.run(items, mode: .real)
+        #expect(report.items.map(\.outcome) == [.skipped])
+        #expect(report.items[0].message == "设置刚刚改过，请重新扫描")
+        #expect(fake.contents().filter { !$0.key.contains("iCleaner") } == before)
+    }
+
+    /// 移第一个时才改的设置：第二个不再移，第一个退回
+    @Test func configChangeBetweenMovesRollsBack() async throws {
+        try claudeVersions()
+        let items = try await ready("claude-cli-versions")
+        let once = Once(), fake = fake
+        let report = try await executor { if case .moved = $0 { once { try fake.config(#"{"version":1,"keepLatest":{"claude-cli-versions":3}}"#) } } }.run(items, mode: .real)
+        #expect(report.items.map(\.outcome) == [.failed])
+        #expect(exists("\(Self.versions)/2.1.1") && exists("\(Self.versions)/bundles/2.1.1@abc/bin/claude"))
+        #expect(try trashNames().isEmpty)
+    }
+
+    /// 只移除了空目录，也是动过了
+    @Test func removedFolderCountsAsPartial() async throws {
+        try fake.directory(".npm/_cacache/a")
+        try fake.file(".npm/_cacache/z")
+        let items = try await ready("npm-cacache")
+        let reader = try FileHandle(forReadingFrom: URL(filePath: fake.path(".npm/_cacache/z")))
+        defer { try? reader.close() }
+        let report = try await executor().run(items, mode: .real)
+        #expect(report.items.map(\.outcome) == [.partial])
+        #expect(report.items[0].removedFiles == 0)
+        #expect(!exists(".npm/_cacache/a") && exists(".npm/_cacache/z"))
+        #expect(try CleanHistory.load(from: fake.home).batches.first?.entries.first?.outcome == .partial)
+    }
+
     // MARK: 日志
 
     private final class FailingLog: AuditSink, @unchecked Sendable {
@@ -451,6 +540,103 @@ import Testing
         return try #require(try CleanHistory.load(from: fake.home).batches.first?.entries.first)
     }
 
+    private static let logs = "Library/Application Support/iCleaner/logs"
+
+    private func logNames() throws -> [String] { try FileManager.default.contentsOfDirectory(atPath: fake.path(Self.logs)).sorted() }
+
+    /// 改写唯一的那份日志
+    private func rewriteLog(_ change: ([String]) -> [String]) throws {
+        let path = Self.logs + "/" + (try #require(try logNames().first))
+        let lines = try String(contentsOfFile: fake.path(path), encoding: .utf8).split(separator: "\n").map(String.init)
+        try fake.text(path, change(lines).joined(separator: "\n") + "\n")
+    }
+
+    /// 一组两个处理对象：版本链接和它的实体
+    private func trashedGroup() async throws -> CleanHistory.Entry {
+        let versions = CleanExecutorTests.versions
+        for version in ["2.1.1", "2.1.2", "2.1.3"] {
+            try fake.program("\(versions)/bundles/\(version)@abc/bin/claude")
+            try fake.link("\(versions)/\(version)", to: "bundles/\(version)@abc/bin/claude")
+        }
+        try fake.link(".local/bin/claude", to: fake.path("\(versions)/2.1.3"))
+        let items = try await fake.scanner().scan("claude-cli-versions").items.filter { $0.state == .ready }
+        #expect(try await executor.run(items, mode: .real).items.map(\.outcome) == [.trashed])
+        return try #require(try CleanHistory.load(from: fake.home).batches.first?.entries.first)
+    }
+
+    private func move(_ from: String, _ to: String) throws { try FileManager.default.moveItem(atPath: fake.path(from), toPath: fake.path(to)) }
+    private func exists(_ path: String) -> Bool { (try? FileManager.default.attributesOfItem(atPath: fake.path(path))) != nil }
+    private static let link = CleanExecutorTests.versions + "/2.1.1", bundle = CleanExecutorTests.versions + "/bundles/2.1.1@abc"
+    private static let trashedLink = ".Trash/Claude CLI 旧版本 2.1.1", trashedBundle = ".Trash/Claude CLI 旧版本 2.1.1@abc"
+
+    /// 一组里有一个找不到了：不能只放回剩下的，再说“已放回”
+    @Test(arguments: [false, true]) func incompleteGroupIsNotRestored(_ wasInterrupted: Bool) async throws {
+        _ = try await trashedGroup()
+        if wasInterrupted { try rewriteLog { Array($0[..<2]) } }
+        try move(Self.trashedBundle, ".Trash/renamed")
+        let entry = try #require(try CleanHistory.load(from: fake.home).batches.first?.entries.first)
+        #expect(entry.recovery == .lost && !entry.canRestore)
+        #expect(try await executor.restore(entry).items[0].outcome == .skipped)
+        #expect(!exists(Self.link) && exists(Self.trashedLink))
+        // 找回来之后又可以放回
+        try move(".Trash/renamed", Self.trashedBundle)
+        #expect(try await executor.restore(entry).items[0].outcome == .restored)
+        #expect(exists(Self.link) && exists(Self.bundle + "/bin/claude"))
+    }
+
+    /// 放回到一半卡住：第一个已经在原处，第二个还在废纸篓。冲突解除后可以接着放
+    @Test func partialRestoreCanContinue() async throws {
+        let entry = try await trashedGroup()
+        let fake = fake
+        var blocked = executor
+        blocked.onStep = { step in
+            guard case .moving(let path) = step, path.components.contains("bundles") else { return }
+            try? fake.text(Self.bundle, "conflict")
+            try? fake.text(Self.trashedLink, "conflict")
+        }
+        #expect(try await blocked.restore(entry).items[0].outcome == .partial)
+        #expect(exists(Self.trashedBundle))
+        for conflict in [Self.bundle, Self.trashedLink] {
+            #expect(try String(contentsOfFile: fake.path(conflict), encoding: .utf8) == "conflict")
+            try FileManager.default.removeItem(atPath: fake.path(conflict))
+        }
+
+        let entries = try CleanHistory.load(from: fake.home).batches.flatMap(\.entries)
+        #expect(entries.filter(\.canRestore).map(\.id) == [entry.id])
+        #expect(try await executor.restore(entry).items[0].outcome == .restored)
+        #expect(exists(Self.link) && exists(Self.bundle + "/bin/claude"))
+        let after = try CleanHistory.load(from: fake.home)
+        #expect(after.damaged.isEmpty && after.entry(entry.id)?.isRestored == true)
+        #expect(after.batches.flatMap(\.entries).filter(\.canRestore).isEmpty)
+    }
+
+    private struct LimitedLog: AuditSink {
+        let file: AuditLogFile
+        let count = Counter()
+        let limit: Int
+        final class Counter: @unchecked Sendable { var lines = 0 }
+        func append(_ line: AuditLine) throws {
+            guard count.lines < limit else { throw POSIXError(.ENOSPC) }
+            count.lines += 1
+            try file.append(line)
+        }
+    }
+
+    /// 已经放回，但结果没记下来：要告诉用户，重新打开后也不能再放一次
+    @Test(arguments: [2, 3]) func restoreReportsLogFailure(_ lines: Int) async throws {
+        let entry = try await trashed()
+        let home = fake.home
+        var limited = executor
+        limited.makeLog = { LimitedLog(file: try AppFolder(creatingIn: home).newLog(at: $0), limit: lines) }
+        let report = try await limited.restore(entry)
+        #expect(report.items[0].outcome == .restored && report.logFailed)
+        let history = try CleanHistory.load(from: fake.home)
+        #expect(history.batches.count == 2 && history.damaged.isEmpty)
+        #expect(history.entry(entry.id)?.isRestored == true)
+        #expect(history.batches.flatMap(\.entries).filter(\.canRestore).isEmpty)
+        #expect(try await executor.restore(entry).items[0].message == "已经在原处了")
+    }
+
     @Test(arguments: ["occupied", "emptied", "replaced", "parentGone", "parentIsLink"]) func restoreRefusesWhenUnsure(_ problem: String) async throws {
         let entry = try await trashed()
         let inTrash = fake.path(".Trash/" + entry.moves[0].trashName)
@@ -467,22 +653,72 @@ import Testing
             try fake.link(Self.root, to: fake.outside.path)
         }
         let before = fake.contents().filter { !$0.key.contains("iCleaner") }
-        let result = try await executor.restore(entry)
+        let result = try await executor.restore(entry).items[0]
         #expect(result.outcome == .skipped && result.message != nil)
         #expect(fake.contents().filter { !$0.key.contains("iCleaner") } == before)
     }
 
-    /// 日志只是数据：改了里面的位置，也不能把东西放到别处
+    /// 日志只是数据：改了里面的位置，也不能把东西放到别处，连看都不去看
     @Test(arguments: [
+        "~/Library/Caches/com.microsoft.VSCode.ShipIt/unrelated", "~/Library/Caches/com.microsoft.VSCode.ShipIt/update.other", "~/.ssh/sentinel",
         "~/Documents/x", "~/Library/Caches/com.microsoft.VSCode.ShipIt", "~/Library/Caches/com.microsoft.VSCode.ShipIt/../x",
         "~/Library/LaunchAgents/x", "/etc/x", "Library/Caches/com.microsoft.VSCode.ShipIt/x", "~/Library/Caches/com.microsoft.VSCode.ShipIt/.git",
-    ]) func tamperedLogCannotChooseDestination(_ path: String) async throws {
-        var entry = try await trashed()
-        for folder in ["Documents", "Library/LaunchAgents"] { try fake.directory(folder) }
-        entry.moves = [.init(path: path, trashName: entry.moves[0].trashName, device: entry.moves[0].device, inode: entry.moves[0].inode)]
+    ], ["everywhere", "result", "interrupted"]) func tamperedLogCannotChooseDestination(_ path: String, part: String) async throws {
+        let entry = try await trashed()
+        for folder in ["Documents", "Library/LaunchAgents", ".ssh"] { try fake.directory(folder) }
+        try rewriteLog { lines in
+            (part == "interrupted" ? Array(lines[..<2]) : lines).map {
+                part == "result" && !$0.contains(#""event":"result""#) ? $0 : $0.replacing("~/\(Self.root)/update.abc", with: path)
+            }
+        }
         let before = fake.contents().filter { !$0.key.contains("iCleaner") }
-        #expect(try await executor.restore(entry).outcome == .skipped)
+        let history = try CleanHistory.load(from: fake.home)
+        #expect(history.batches.isEmpty && history.damaged.count == 1)
+        #expect(try await executor.restore(entry).items[0].outcome == .skipped)
         #expect(fake.contents().filter { !$0.key.contains("iCleaner") } == before)
+    }
+
+    /// 顺序、次数或内容对不上的日志，整份不认
+    @Test(arguments: ["noStart", "twoResults", "afterFinish", "otherTrashName", "wrongAction", "wrongName", "noFinishBeforeNext", "renamedFile"])
+    func contradictoryLogIsDamaged(_ problem: String) async throws {
+        let entry = try await trashed()
+        #expect(try CleanHistory.load(from: fake.home).damaged.isEmpty)
+        let trashName = entry.moves[0].trashName
+        if problem == "renamedFile" {
+            try move(Self.logs + "/" + logNames()[0], Self.logs + "/2020-01-01-120000-abcdef01.jsonl")
+        } else {
+            try rewriteLog { lines in
+                switch problem {
+                case "noStart": [lines[0], lines[2], lines[3]]
+                case "twoResults": [lines[0], lines[1], lines[2], lines[2], lines[3]]
+                case "afterFinish": [lines[0], lines[3], lines[1], lines[2]]
+                case "otherTrashName": [lines[0], lines[1], lines[2].replacing(trashName, with: "other"), lines[3]]
+                case "wrongAction": lines.map { $0.replacing(#""action":"trash""#, with: #""action":"delete""#) }
+                case "wrongName": lines.map { $0.replacing(#""name":"update.abc""#, with: #""name":"update.x""#) }
+                default: [lines[0], lines[1], lines[3]]
+                }
+            }
+        }
+        let history = try CleanHistory.load(from: fake.home)
+        #expect(history.batches.isEmpty && history.damaged.count == 1)
+    }
+
+    /// 每条规则实际列出来的名称和位置，都要能通过日志的核对，否则清完就放不回来
+    @Test func everyRealItemPassesLogCheck() async throws {
+        for path in ["2026.10.01-aaa", "2026.10.16-bbb", ".2026.10.02-ccc"] { try fake.program(".local/share/cursor-agent/versions/\(path)/cursor-agent") }
+        for version in ["0.1.1", "0.1.2"] { try fake.program(".grok/downloads/grok-\(version)-macos-aarch64") }
+        for path in ["caches/8.1", "daemon/8.1", "wrapper/dists/gradle-8.1-bin", "caches/modules-2", "caches/build-cache-1"] { try fake.file(".gradle/\(path)/x") }
+        for hash in ["a", "b", "c"] { try fake.file("Library/Application Support/Code/CachedData/\(String(repeating: hash, count: 40))/x") }
+        try fake.file("Library/Application Support/TDAppDesktop/users/123/Code Cache/x")
+        try fake.file("Library/Caches/pip/http/x")
+        try fake.file(".npm/_npx/0123456789abcdef/x")
+        try fake.file(".local/bin/agy.1.old")
+        _ = try await trashedGroup()
+        let items = try await fake.scanner().scan().results.filter { $0.rule.action != .reportOnly }.flatMap(\.items).filter { !$0.paths.isEmpty }
+        #expect(Set(items.map(\.ruleID)).isSuperset(of: [
+            "cursor-agent-versions", "grok-versions", "gradle-unused", "gradle-in-use", "vscode-code-cache", "tencent-docs-user-cache", "pip-http", "npx-cache", "agy-old", "claude-cli-versions",
+        ]))
+        for item in items { #expect(AuditLine.Item(item).targets == item.paths, "\(item.id)") }
     }
 
     /// 动手之后没来得及写结果就退出：只核对现状，不自动重做
@@ -499,8 +735,8 @@ import Testing
         #expect(!batch.isFinished)
         let found = batch.entries[0]
         #expect(found.outcome == nil)
-        #expect(found.message?.contains(moved ? "已经没有了" : "还在") == true)
-        #expect(try await executor.restore(found).outcome == (moved ? .restored : .skipped))
+        #expect(found.message?.contains(moved ? "都在废纸篓里" : "都在原处") == true)
+        #expect(try await executor.restore(found).items[0].outcome == (moved ? .restored : .skipped))
         #expect(FileManager.default.fileExists(atPath: fake.path("\(Self.root)/update.abc/x")))
     }
 
@@ -514,13 +750,50 @@ import Testing
         #expect(history.damaged == ["2027-01-01-000000-abcdef01.jsonl"])
     }
 
-    /// 只清自己起名的旧日志
-    @Test func oldLogsAreDiscarded() async throws {
-        let folder = "Library/Application Support/iCleaner/logs"
-        for name in ["2026-01-01-000000-abcdef01.jsonl", "2026-01-01-000000-abcdef01.jsonl.bak", "2026-13-01-000000-abcdef01.jsonl", "notes.txt"] { try fake.text(folder + "/" + name, "x") }
+    /// 只清确实是自己写的、而且确实过期的日志
+    @Test func onlyOwnExpiredLogsAreDiscarded() async throws {
         _ = try await trashed()
-        let left = Set(try FileManager.default.contentsOfDirectory(atPath: fake.path(folder)))
-        #expect(left.count == 4 && !left.contains("2026-01-01-000000-abcdef01.jsonl"))
+        let own = try logNames()[0]
+        // 名字像旧日志，但内容不是；或者内容是真的，文件名的时间对不上
+        let others = ["2020-01-01-120000-abcdef01.jsonl", "2020-01-01-120000-abcdef01.jsonl.bak", "2020-13-01-000000-abcdef01.jsonl", "notes.txt"]
+        for name in others { try fake.text(Self.logs + "/" + name, "x") }
+        let copied = "2020-01-02-120000-abcdef01.jsonl"
+        try FileManager.default.copyItem(atPath: fake.path(Self.logs + "/" + own), toPath: fake.path(Self.logs + "/" + copied))
+
+        func run(daysLater: Double) async throws {
+            try fake.file("Library/Caches/pip/http/x")
+            let environment = fake.environment(hoursLater: daysLater * 24)
+            let items = try await CleanScanner(environment: environment).scan("pip-http").items
+            #expect(try await CleanExecutor(environment: environment).run(items, mode: .real).items.map(\.outcome) == [.deleted])
+        }
+        try await run(daysLater: 80)
+        #expect(try Set(logNames()).isSuperset(of: others + [copied, own]))
+        try await run(daysLater: 100)
+        let left = Set(try logNames())
+        #expect(left.isSuperset(of: others + [copied]) && !left.contains(own))
+    }
+
+    /// 文件名是旧的，但文件是刚写的：时间说不通，留着
+    @Test func recentlyWrittenLogIsKept() async throws {
+        _ = try await trashed()
+        let name = try logNames()[0]
+        let data = try Data(contentsOf: URL(filePath: fake.path(Self.logs + "/" + name)))
+        #expect(CleanHistory.isLog(name, data))
+        let old = "2020-01-01-120000-abcdef01.jsonl"
+        let text = String(decoding: data, as: UTF8.self).replacing(try Regex(#""time":"[^"]*""#), with: #""time":"2020-01-01T12:00:00Z""#)
+        #expect(CleanHistory.isLog(old, Data(text.utf8)))
+        try fake.text(Self.logs + "/" + old, text)
+        try AppFolder(creatingIn: fake.home).discardOldLogs(now: .now)
+        #expect(try Set(logNames()) == [name, old])
+    }
+
+    /// 没能开始的批次，什么都不该删
+    @Test func nothingIsDiscardedWhenLogIsUnavailable() async throws {
+        let entry = try await trashed()
+        var broken = CleanExecutor(environment: fake.environment(hoursLater: 24 * 100))
+        broken.makeLog = { _ in throw POSIXError(.ENOSPC) }
+        await #expect(throws: CleanExecutor.StartError.logUnavailable) { try await broken.restore(entry) }
+        #expect(try logNames().count == 1)
     }
 }
 
@@ -548,6 +821,34 @@ import Testing
         try fake.config(#"{"version":1,"oops":1}"#)
         #expect(throws: RuleConfig.Invalid.self) { try RuleConfig.keep([try RelativePath(".npm/_cacache")], in: fake.home) }
         #expect(try String(contentsOfFile: fake.path("Library/Application Support/iCleaner/config.json"), encoding: .utf8) == #"{"version":1,"oops":1}"#)
-        #expect(try FileManager.default.contentsOfDirectory(atPath: fake.path("Library/Application Support/iCleaner")) == ["config.json"])
+        #expect(try Set(FileManager.default.contentsOfDirectory(atPath: fake.path("Library/Application Support/iCleaner"))) == ["config.json", "config.lock"])
+    }
+
+    /// 同时保存很多条，报告成功的一条都不能少
+    @Test func concurrentChangesAreAllKept() async throws {
+        let fake = try FakeHome()
+        try fake.directory("Library/Application Support")
+        let home = fake.home
+        let paths = try (0..<24).map { try RelativePath("opt/keep-\($0)") }
+        try await withThrowingTaskGroup(of: Void.self) { group in
+            for path in paths { group.addTask { try RuleConfig.keep([path], in: home) } }
+            try await group.waitForAll()
+        }
+        let kept = try RuleConfig.load(from: home).get().keepPaths
+        #expect(Set(kept) == Set(paths))
+    }
+
+    /// 写进去的自己一定要读得回来；放不下就不改
+    @Test func configNeverOutgrowsItsLimit() throws {
+        let fake = try FakeHome()
+        let paths = (0..<1000).map { "~/opt/" + String(repeating: "x", count: 50) + "\($0)" }
+        try fake.config(#"{"version":1,"keepPaths":["# + paths.map { "\"\($0)\"" }.joined(separator: ",") + "]}")
+        try RuleConfig.keep([RelativePath("opt/one-more")], in: fake.home)
+        #expect(try RuleConfig.load(from: fake.home).get().keepPaths.count == 1001)
+
+        let before = try RuleConfig.load(from: fake.home).get()
+        let many = try (0..<200).map { try RelativePath("opt/" + String(repeating: "y", count: 50) + "\($0)") }
+        #expect(throws: RuleConfig.Invalid.tooLarge) { try RuleConfig.keep(many, in: fake.home) }
+        #expect(try RuleConfig.load(from: fake.home).get() == before)
     }
 }

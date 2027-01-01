@@ -87,6 +87,13 @@ struct TreeInspector {
         return walk.manifest(for: target, ancestors: ancestors)
     }
 
+    /// 一个已经打开的目录里现在有什么，写法和清单里的子项相同。用来核对移动之后的内容，不看它现在叫什么
+    func contents(of directory: DirectoryHandle) throws -> [ManifestEntry] {
+        var walk = Walk(policy: policy, userID: userID, device: directory.node.device, itemPath: directory.path, links: HardLinks())
+        try walk.visit(directory, prefix: "", depth: 1)
+        return walk.entries
+    }
+
     struct Rejection: Error {
         let reason: BlockReason
         init(_ reason: BlockReason) { self.reason = reason }

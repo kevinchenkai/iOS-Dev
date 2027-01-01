@@ -42,9 +42,12 @@ CLEAN="$B(moveEntry|unlinkFile|removeEmptyFolder)$E"
 CLEANER='/(FileChanges|CleanExecutor)\.swift:[0-9]+ \|'
 STORE="$B(makeFolder|newFile|replaceFile|lockFile|discardFile)$E"
 STORER='/(FileChanges|AppFolder)\.swift:[0-9]+ \|'
-# 真正动手的开关只在界面的确认流程里打开；命令行只能扫描和演练
-REAL='mode:\.real|=\.real'"$E"
+# 真正动手的开关只在界面的确认流程里打开，放回原处只从清理记录里发起；命令行只能扫描和演练。
+# 不管写成 .real、Mode.real 还是带全名都算；`.restore` 前面有东西才是调用，单独的是日志类型
+REAL='\.real'"$E"
 STARTER='/(CleanExecutor|CleanModel)\.swift:[0-9]+ \|'
+RESTORE='[])}[:alnum:]_?!]\.restore'"$E"
+RESTORER='/(CleanExecutor|HistoryView)\.swift:[0-9]+ \|'
 
 # 把源码整理成每条语句一行，输出“文件:行号 | 内容”：换行的参数接回来，符号两边的空白去掉，检查就不受排版影响。
 # 有注释时再出一份去掉注释的，免得注释隔开参数；带注释的那份也留着，免得把字符串里的 // 当成注释而漏看。
@@ -88,6 +91,7 @@ violations() {
         pick -v "$CLEANER" <<< "$text" | pick "$CLEAN" &&
         pick -v "$STORER" <<< "$text" | pick "$STORE" &&
         pick -v "$STARTER" <<< "$text" | pick "$REAL" &&
+        pick -v "$RESTORER" <<< "$text" | pick "$RESTORE" &&
         pick -v "$READERS" <<< "$text" | sed -E "s/$HARMLESS//g" | pick "$READ" &&
         pick -v "$SPLITTER" <<< "$text" | sed -E 's/"[^"]*"\.utf8//g' | pick "$SPLIT"
     )" || return 2
@@ -120,12 +124,15 @@ for text in 'try fm.removeItem(at: u)' 'unlink(p)' 'Darwin.unlink(p)' 'let f = D
     'x.utf8.starts(with: "~/".utf8) || x.hasPrefix("~/")' $'Darwin\n    .lstat(p, &st)' 'lstat (p, &st)' 'let u = "https://x"; unlink(p)' \
     'FileManager.default.fileExists(atPath: p)' \
     'try moveEntry(from: a, to: b)' 'directory.unlinkFile(n)' 'folder.replaceFile(n, with: d)' 'run(items, mode: .real)' 'let m: Mode = .real' \
+    'run(items, mode: CleanExecutor.Mode.real)' 'let m = Mode.real' 'run(items, mode: ok ? .real : .rehearsal)' $'run(items, mode: CleanExecutor\n    .Mode.real)' \
+    'try await executor.restore(entry)' $'try await CleanExecutor(environment: e)\n    .restore(entry)' 'let f = executor.restore' \
     'NSWorkspace.shared.recycle([u])' 'try fm.trashItem(at: u, resultingItemURL: nil)'; do
     expect 0 "$text"
 done
 for text in '.font(.system(size: 4))' 'case unlinkedBundle' 'RunningProcess(id: 1)' 'set.remove(x)' 'case isSymlink(String)' 'case directory, symlink, other' 'files[1] = link' \
     'list.append(contentsOf: x)' 'try url.resourceValues(forKeys: [.volumeTotalCapacityKey, .volumeAvailableCapacityKey])' 'pathComponents(path)' $'list.append(\n    contentsOf: x)' 'path.utf8.starts(with: "~/".utf8)' 'name.utf8.contains(UInt8(ascii: "/"))' 'parts.joined(separator: "/")' \
-    'DirectoryHandle.open(absolutePath: p)' 'openWindow(id: x)' 'struct ProcessSnapshot' 'FileHandle.standardError.write(data)' 'var link = links.files[1]' 'link.seen += 1'; do
+    'DirectoryHandle.open(absolutePath: p)' 'openWindow(id: x)' 'struct ProcessSnapshot' 'FileHandle.standardError.write(data)' 'var link = links.files[1]' 'link.seen += 1' \
+    'batch.kind == .restore ? a : b' 'for batch in batches where batch.kind == .restore {' 'case .restored: done()' 'let x = y.realPath'; do
     expect 1 "$text"
 done
 
@@ -139,6 +146,10 @@ expect 0 'try d.unlinkFile(n)' AppFolder
 expect 1 'try folder.replaceFile(n, with: d)' AppFolder
 expect 0 'try folder.replaceFile(n, with: d)' CleanExecutor
 expect 1 'run(items, mode: .real)' CleanModel
+expect 0 'run(items, mode: .real)' HistoryView
+expect 1 'try await executor.restore(entry)' HistoryView
+expect 0 'try await executor.restore(entry)' CleanModel
+expect 0 'try await executor.restore(entry)' CommandLineTool
 
 found="$(violations "$sample")" || { echo "静态检查的规则本身有问题：样例没能检查" >&2; exit 1; }
 for number in $(seq "$count"); do

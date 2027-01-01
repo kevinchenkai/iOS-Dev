@@ -56,7 +56,12 @@ final class ScanModel {
             if isKept { try RuleConfig.keep(item.paths, in: home) } else { try RuleConfig.stopKeeping(item.paths, in: home) }
             start()
         } catch {
-            keepProblem = error is RuleConfig.Invalid ? "现有的配置文件有问题，没有修改。" : "配置文件写不进去。"
+            keepProblem = switch error {
+            case RuleConfig.Invalid.tooLarge: "保留的路径太多，配置文件放不下了，没有修改。"
+            case is RuleConfig.Invalid: "现有的配置文件有问题，没有修改。"
+            case FileSystemError.changed: "配置文件刚被别的程序改过，没有修改。请再试一次。"
+            default: "配置文件写不进去。"
+            }
         }
     }
 

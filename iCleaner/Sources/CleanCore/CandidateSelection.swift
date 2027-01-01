@@ -360,7 +360,7 @@ struct CandidateSelector {
         var selection = Selection()
         var versions: [InstalledVersion] = []
         for name in try entries(root) {
-            guard let version = middle(of: name, prefix: "grok-", suffix: "-macos-aarch64").flatMap(ToolVersion.semantic),
+            guard let version = ToolVersion.grok(name),
                   try root.metadata(name).kind == .file else {
                 selection.candidates.append(.blocked(name, .unrecognizedName))
                 continue
@@ -408,9 +408,7 @@ struct CandidateSelector {
             }
         }
         try collect(["caches"]) { $0 }
-        try collect(["wrapper", "dists"]) { name in
-            GradleProjects.distribution(name).flatMap { ["bin", "all"].contains($0.kind) ? $0.version : nil }
-        }
+        try collect(["wrapper", "dists"], version: Self.gradleVersion(distribution:))
         try collect(["daemon"]) { $0 }
 
         let projects = try gradleProjects()
@@ -423,7 +421,7 @@ struct CandidateSelector {
 
         if inUse {
             for name in names where isUsed(name) { selection.candidates.append(Candidate(name: name, targets: targets[name]!)) }
-            for shared in ["modules-2", "build-cache-1"] {
+            for shared in Self.sharedGradleCaches {
                 do {
                     let kind = try root.openChild("caches").metadata(shared).kind
                     selection.candidates.append(
@@ -450,5 +448,49 @@ struct CandidateSelector {
             selection.candidates.append(candidate)
         }
         return selection
+    }
+}
+
+// MARK: - 只看写法
+
+private extension ToolVersion {
+    static func grok(_ name: String) -> ToolVersion? { middle(of: name, prefix: "grok-", suffix: "-macos-aarch64").flatMap(semantic) }
+}
+
+private extension CandidateSelector {
+    static let sharedGradleCaches = ["modules-2", "build-cache-1"]
+
+    static func gradleVersion(distribution name: String) -> String? {
+        GradleProjects.distribution(name).flatMap { ["bin", "all"].contains($0.kind) ? $0.version : nil }
+    }
+
+    static func gradleVersion(at target: [String]) -> String? {
+        switch target.count {
+        case 2 where ["caches", "daemon"].contains(target[0]): target[1]
+        case 3 where target[0] == "wrapper" && target[1] == "dists": gradleVersion(distribution: target[2])
+        default: nil
+        }
+    }
+}
+
+extension CleanRule {
+    /// 这条规则有没有可能用这个名称列出这几个处理对象（相对根目录的路径）。只看写法，不读磁盘。
+    /// 审计日志里的记录要先过这一关，才能据此访问磁盘或放回原处。
+    func couldList(_ name: String, targets: [[String]]) -> Bool {
+        let isItself = targets == [[name]]
+        return switch selector {
+        case .children(_, _, let matching), .byRecency(let matching), .launcherFiles(let matching): isItself && matching(name)
+        case .nested(let parent, let matching):
+            targets.count == 1 && targets[0].count == 2 && parent(targets[0][0]) && matching(targets[0][1]) && targets[0].joined(separator: "/") == name
+        case .claudeVersions:
+            ToolVersion.semantic(name) != nil && (isItself || targets.count == 2 && targets[0] == [name] && targets[1].count == 2
+                && targets[1][0] == "bundles" && targets[1][1].hasPrefix(name + "@"))
+        case .cursorVersions: isItself && ToolVersion.dated(middle(of: name, prefix: ".") ?? name) != nil
+        case .grokVersions: isItself && ToolVersion.grok(name) != nil
+        case .gradleUnused, .gradleInUse:
+            targets == [["caches", name]] && CandidateSelector.sharedGradleCaches.contains(name)
+                || ToolVersion.gradle(name) != nil && !targets.isEmpty && Set(targets).count == targets.count
+                && targets.allSatisfy { CandidateSelector.gradleVersion(at: $0) == name }
+        }
     }
 }

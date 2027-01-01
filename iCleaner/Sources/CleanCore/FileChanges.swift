@@ -40,12 +40,24 @@ struct EntryPlace: Sendable {
         return FileNode(st)
     }
 
-    /// 废纸篓必须是当前用户自己的、同一个卷上的普通目录，而且能写
+    /// 打开这个位置上的目录，用来核对移过来的内容
+    func openDirectory() throws -> DirectoryHandle {
+        let relative = try relativePath(), path = directory.path + "/" + relative
+        let fd = openat(directory.descriptor, relative, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW_ANY)
+        guard fd >= 0 else { throw FileSystemError.current(path) }
+        return try DirectoryHandle(descriptor: fd, path: path)
+    }
+
+    /// 废纸篓必须是当前用户自己的、同一个卷上的普通目录，而且能写、能打开：移过去之后要核对里面的内容
     static func checkTrash(of home: HomeDirectory) throws {
         let node = try checkedTrash(home.handle)
         guard node.ownerID == getuid(), faccessat(home.handle.descriptor, ".Trash", W_OK | X_OK, AT_EACCESS) == 0 else {
             throw FileSystemError.permissionDenied(home.path + "/.Trash")
         }
+        // 没有“完全磁盘访问权限”时，系统在这一步拒绝。只打开，不列出里面有什么
+        let fd = openat(home.handle.descriptor, ".Trash", O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW)
+        guard fd >= 0 else { throw FileSystemError.current(home.path + "/.Trash") }
+        close(fd)
     }
 
     private static func checkedTrash(_ home: DirectoryHandle) throws -> FileNode {
@@ -150,10 +162,13 @@ extension DirectoryHandle {
         }
     }
 
-    /// 拿不到锁时返回 nil，说明有别的批次正在执行
-    func lockFile(_ name: String) throws -> ExclusiveLock? {
+    /// 锁在别人手里时，`waits` 为真就一直等，否则返回 nil
+    func lockFile(_ name: String, waits: Bool) throws -> ExclusiveLock? {
         let path = try check(name)
-        let fd = openat(descriptor, name, O_RDWR | O_CREAT | O_NOFOLLOW | O_CLOEXEC | O_EXLOCK | O_NONBLOCK, 0o600)
+        var fd: Int32
+        repeat {
+            fd = openat(descriptor, name, O_RDWR | O_CREAT | O_NOFOLLOW | O_CLOEXEC | O_EXLOCK | (waits ? 0 : O_NONBLOCK), 0o600)
+        } while fd < 0 && errno == EINTR
         if fd < 0, errno == EWOULDBLOCK { return nil }
         guard fd >= 0 else { throw FileSystemError.current(path) }
         return ExclusiveLock(descriptor: fd)

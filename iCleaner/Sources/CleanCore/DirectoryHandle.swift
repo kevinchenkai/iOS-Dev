@@ -33,7 +33,8 @@ public final class DirectoryHandle: Sendable {
     public let path: String
     public let node: FileNode
 
-    private init(descriptor: Int32, path: String) throws {
+    /// 接管已经打开的目录描述符
+    init(descriptor: Int32, path: String) throws {
         var st = stat()
         guard fstat(descriptor, &st) == 0 else {
             let error = FileSystemError.current(path)
