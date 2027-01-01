@@ -74,12 +74,69 @@ import Testing
         try fake.link("\(Self.root)/2.0.2", to: "bundles/2.0.2@gone/claude.app/x")
 
         let result = try await fake.scanner().scan(Self.rule)
-        #expect(result.names(.ready) == ["2.1.1", "2.1.2", "2.0.1"])
+        #expect(result.names(.ready) == ["2.1.1", "2.1.2"])
+        // 看不懂的链接也在用这个实体，移走会让它失效
+        #expect(result["2.0.1"]?.codes == [.sharedBundle])
         #expect(result["2.0.0"]?.codes == [.unrecognizedName])
         #expect(result["2.0.1-copy"]?.codes == [.unrecognizedName])
         #expect(result["bundles/2.1.5@new"]?.codes == [.unlinkedBundle])
         #expect(result["notes.txt"]?.codes == [.unrecognizedName])
-        #expect(result["2.0.2"]?.state == .blocked)
+        #expect(result["2.0.2"]?.codes.contains(.incompleteInstall) == true)
+    }
+
+    @Test func sharedBundleIsFoundDespiteCase() async throws {
+        for version in ["2.1.1", "2.1.2", "2.1.3"] { try install(version) }
+        try launch("2.1.3")
+        try fake.link("\(Self.root)/pinned", to: "bundles/2.1.1@ABC.DEF/claude.app/Contents/MacOS/claude")
+        #expect(try await fake.scanner().scan(Self.rule)["2.1.1"]?.codes == [.sharedBundle])
+    }
+
+    @Test func versionUsedByAnotherLinkIsBlocked() async throws {
+        for version in ["2.1.1", "2.1.2", "2.1.3"] { try install(version) }
+        try launch("2.1.3")
+        try fake.link("\(Self.root)/stable", to: "2.1.1")
+        #expect(try await fake.scanner().scan(Self.rule)["2.1.1"]?.codes == [.sharedBundle])
+    }
+
+    @Test func brokenVersionsDoNotTakeKeptSlots() async throws {
+        for version in ["2.1.1", "2.1.2", "2.1.3"] { try install(version) }
+        try launch("2.1.3")
+        try fake.link("\(Self.root)/2.1.4", to: "bundles/2.1.4@gone/claude.app/x")
+        let result = try await fake.scanner().scan(Self.rule)
+        #expect(result.names(.kept) == ["2.1.2", "2.1.3"])
+        #expect(result["2.1.4"]?.codes.contains(.incompleteInstall) == true)
+    }
+
+    @Test func brokenCurrentVersionBlocksRule() async throws {
+        for version in ["2.1.1", "2.1.2", "2.1.3"] { try install(version) }
+        try fake.link("\(Self.root)/2.1.4", to: "bundles/2.1.4@gone/claude.app/x")
+        try launch("2.1.4")
+        let result = try await fake.scanner().scan(Self.rule)
+        #expect(result.reasons.map(\.code) == [.currentVersionUnknown])
+        #expect(result.names(.ready).isEmpty)
+    }
+
+    @Test func launcherMayGoThroughSeveralLinks() async throws {
+        for version in ["2.1.1", "2.1.2", "2.1.3"] { try install(version) }
+        try fake.link("opt/claude-link", to: fake.path("\(Self.root)/2.1.1"))
+        try fake.link(".local/bin/claude", to: "../../opt/claude-link")
+        #expect(try await fake.scanner().scan(Self.rule)["2.1.1"]?.codes == [.currentVersion])
+    }
+
+    @Test func unreadableLauncherDirectoryBlocksRule() async throws {
+        for version in ["2.1.1", "2.1.2", "2.1.3"] { try install(version) }
+        try launch("2.1.3")
+        try fake.link(".grok/bin/x", to: "nowhere")
+        chmod(fake.path(".grok/bin"), 0)
+        defer { chmod(fake.path(".grok/bin"), 0o700) }
+        #expect(try await fake.scanner().scan(Self.rule).reasons.map(\.code) == [.currentVersionUnknown])
+    }
+
+    @Test func scriptInsideVersionCountsAsRunning() async throws {
+        for version in ["2.1.1", "2.1.2", "2.1.3"] { try install(version) }
+        try launch("2.1.3")
+        let node = RunningProcess(id: 42, path: "/opt/homebrew/bin/node", arguments: ["node", "--x", fake.home.path + "/\(Self.root)/bundles/2.1.1@abc.def/claude.app/index.js"])
+        #expect(try await fake.scanner(processes: [node]).scan(Self.rule)["2.1.1"]?.codes == [.inUse])
     }
 
     @Test func oldSingleFileLayout() async throws {
@@ -135,6 +192,17 @@ import Testing
         #expect(try await fake.scanner().scan(Self.rule)["2026.10.01-aaa"]?.codes == [.currentVersion])
     }
 
+    /// 哈希看不出先后，同一天的都留着
+    @Test func sameDayVersionIsKept() async throws {
+        try fake.file("\(Self.root)/2026.10.16-000/cursor-agent")
+        #expect(try await fake.scanner().scan(Self.rule)["2026.10.16-000"]?.codes == [.sameDateAsCurrent])
+    }
+
+    @Test func versionWithoutProgramIsNotClassified() async throws {
+        try fake.file("\(Self.root)/2026.09.01-abc/index.js")
+        #expect(try await fake.scanner().scan(Self.rule)["2026.09.01-abc"]?.codes == [.incompleteInstall])
+    }
+
     @Test func recentInstallLockBlocksRule() async throws {
         try fake.file(".local/share/cursor-agent/.install.lock", bytes: 0)
         #expect(try await fake.scanner(hoursLater: 48).scan(Self.rule).names(.ready).count == 2)
@@ -149,24 +217,29 @@ import Testing
     init() throws { fake = try FakeHome() }
 
     @Test func picksOnlyDeclaredChildren() async throws {
-        try fake.file("Library/Caches/Homebrew/downloads/a.tar.gz")
-        try fake.file("Library/Caches/Homebrew/downloads/b.tar.gz.incomplete")
+        let hash = String(repeating: "a", count: 64)
+        try fake.file("Library/Caches/Homebrew/downloads/\(hash)--a.tar.gz")
+        try fake.file("Library/Caches/Homebrew/downloads/\(hash)--b.tar.gz.incomplete")
+        try fake.file("Library/Caches/Homebrew/downloads/my-notes.txt")
         try fake.file("Library/Caches/Homebrew/api/formula.json")
         try fake.file(".npm/_cacache/index/x")
-        try fake.file(".npm/_npx/pkg/x")
+        try fake.file(".npm/_npx/0123456789abcdef/x")
+        try fake.file(".npm/_npx/mine/x")
         try fake.file("Library/Caches/pip/http-v2/x")
         try fake.file("Library/Caches/pip/wheels/x")
         try fake.file("Library/Caches/node-gyp/22.1.0/include/node.h")
         try fake.file("Library/Caches/node-gyp/mine/x")
         try fake.file("Library/Caches/ms-playwright/chromium_headless_shell-1187/x")
         try fake.file("Library/Caches/ms-playwright/.links/x")
+        try fake.file("Library/Caches/ms-playwright/backup-2026/x")
 
         let report = try await fake.scanner().scan()
         #expect(Set(report.readyItems.map(\.id)) == [
-            "homebrew-downloads/a.tar.gz", "npm-cacache/_cacache", "pip-http/http-v2",
-            "node-gyp-headers/22.1.0", "playwright-browsers/chromium_headless_shell-1187",
+            "homebrew-downloads/\(hash)--a.tar.gz", "npm-cacache/_cacache", "pip-http/http-v2",
+            "node-gyp-headers/22.1.0", "playwright-browsers/chromium_headless_shell-1187", "npx-cache/0123456789abcdef",
         ])
-        #expect(report.results.first { $0.id == "npx-cache" }?["_npx"]?.state == .reportOnly)
+        let blocked = report.results.flatMap(\.items).filter { $0.codes == [.unrecognizedName] }
+        #expect(Set(blocked.map(\.name)) == ["\(hash)--b.tar.gz.incomplete", "my-notes.txt", "mine", "backup-2026"])
     }
 
     @Test func redirectedRootIsBlocked() async throws {
@@ -222,6 +295,9 @@ import Testing
         (["npm exec some-mcp@1.0"], 60, false),
         (["npm run dev"], 60, false),
         (["node", "/opt/homebrew/bin/npx", "x"], 60, false),
+        (["node", "--no-warnings", "--max-old-space-size=4096", "/x/npm-cli.js", "ci"], 60, true),
+        (["node", "/x/npm-cli.js", "install", "run"], 60, true),
+        (["npm install run"], 60, true),
         (["node", "server.js"], 0, false),
         (["node", "/x/npm-notes/index.js"], 0, false),
     ] as [([String], Double, Bool)])
@@ -229,6 +305,19 @@ import Testing
         let now = Date()
         let process = RunningProcess(id: 1, path: "/opt/homebrew/bin/node", arguments: arguments, startedAt: now.addingTimeInterval(-minutes * 60))
         #expect(ToolSignature.npm.matches(process, now: now) == busy)
+    }
+
+    @Test(arguments: [
+        (ToolSignature.pip, "/usr/bin/python3", ["python3", "-I", "-u", "-m", "pip", "install", "x"], true),
+        (.pip, "/usr/bin/python3.14", ["python3.14", "/x/bin/pip3.14", "install"], true),
+        (.pip, "/usr/bin/python3", ["python3", "pipeline.py"], false),
+        (.homebrew, "/bin/bash", ["/bin/bash", "-p", "/opt/homebrew/Library/Homebrew/brew.sh", "upgrade"], true),
+        (.nodeGyp, "/opt/homebrew/bin/node", ["node", "--a", "--b", "/x/node-gyp.js", "rebuild"], true),
+        (.gradle, "/jdk/bin/java", ["java", "-Xmx2g", "-cp", "/x/gradle-daemon-main-9.8.2.jar", "org.gradle.launcher.daemon.bootstrap.GradleDaemon"], true),
+        (.gradle, "/jdk/bin/java", ["java", "-jar", "app.jar"], false),
+    ] as [(ToolSignature, String, [String], Bool)])
+    func toolSignatures(_ tool: ToolSignature, path: String, arguments: [String], busy: Bool) {
+        #expect(tool.matches(RunningProcess(id: 1, path: path, arguments: arguments), now: Date()) == busy)
     }
 
     @Test func toolUsageBlocksItemWithoutLeakingArguments() async throws {

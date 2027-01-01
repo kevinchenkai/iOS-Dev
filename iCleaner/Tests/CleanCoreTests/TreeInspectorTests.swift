@@ -29,7 +29,7 @@ import Testing
         #expect(Darwin.link(fake.path("c/hard1"), fake.path("c/hard2")) == 0)
         try fake.file("c/sparse", bytes: 1)
         #expect(Darwin.truncate(fake.path("c/sparse"), 100 << 20) == 0)
-        try fake.link("c/link", to: "/usr")
+        try fake.link("c/link", to: "a")
 
         let manifest = try fake.inspect("c")
         #expect(manifest.allocatedBytes == (try du("c")))
@@ -67,6 +67,48 @@ import Testing
         let manifest = try fake.inspect("c")
         #expect(manifest.allocatedBytes == 4096)
         #expect(Set(manifest.entries.map(\.path)) == ["", "a", "out"])
+        #expect(manifest.issues == [BlockReason(.linkLeavesItem, "out")])
+    }
+
+    @Test(arguments: [
+        ("Versions/A", true), ("./Versions/../Versions/A", true), ("..", true),
+        ("../..", false), ("../../c-other", false), ("/usr", false),
+    ]) func linksMayOnlyStayInside(_ target: String, allowed: Bool) throws {
+        try fake.file("c/F.framework/Versions/A/F")
+        try fake.link("c/F.framework/Current", to: target)
+        #expect(try fake.inspect("c").issues.map(\.code) == (allowed ? [] : [.linkLeavesItem]))
+    }
+
+    @Test func absoluteLinkInsideIsAllowed() throws {
+        try fake.file("c/a")
+        try fake.link("c/abs", to: fake.path("C/a"))
+        #expect(try fake.inspect("c").issues.isEmpty)
+    }
+
+    /// 读完元数据、打开之前被换掉
+    @Test func replacedDirectoryIsNotEntered() throws {
+        try fake.file("c/a")
+        let node = try fake.home.handle.metadata("c")
+        _ = try fake.home.handle.openChild("c", expecting: node)
+        try FileManager.default.moveItem(atPath: fake.path("c"), toPath: fake.path("old"))
+        try fake.file("c/a")
+        #expect(throws: FileSystemError.changed(fake.home.path + "/c")) { try fake.home.handle.openChild("c", expecting: node) }
+    }
+
+    @Test func changeDuringListingIsNoticed() throws {
+        try fake.file("c/a")
+        let handle = try fake.home.handle.openChild("c")
+        try handle.verifyUnchanged()
+        try fake.file("c/b")
+        #expect(throws: FileSystemError.changed(fake.home.path + "/c")) { try handle.verifyUnchanged() }
+    }
+
+    /// 目录记录长度不一，名称最长 255 字节
+    @Test func listsNamesOfAnyLength() throws {
+        try fake.directory("c")
+        let names = (0..<2000).map { index in String(repeating: "x", count: index % 251) + String(format: "%04d", index) }
+        for name in names { close(open(fake.path("c/" + name), O_CREAT | O_WRONLY, 0o600)) }
+        #expect(try fake.home.handle.openChild("c").entryNames() == names.sorted())
     }
 
     @Test func rejectsLinkAtEveryLevel() throws {
@@ -93,13 +135,17 @@ import Testing
         #expect(try fake.inspect("dir").issues.map(\.code) == [.protectedInside])
         try fake.file("worktree/x/\(name)")
         #expect(try fake.inspect("worktree").issues.map(\.code) == [.protectedInside])
+        // 发现后不再往里读
+        #expect(try !fake.inspect("dir").entries.contains { $0.path.hasSuffix("config") })
     }
 
     @Test func unreadableSubtreeIsReportedNotZero() throws {
         try fake.file("c/secret/file")
         chmod(fake.path("c/secret"), 0)
         defer { chmod(fake.path("c/secret"), 0o700) }
-        #expect(try fake.inspect("c").issues == [BlockReason(.unreadable, "secret")])
+        let manifest = try fake.inspect("c")
+        #expect(manifest.issues == [BlockReason(.unreadable, "secret")])
+        #expect(!manifest.isComplete)
     }
 
     @Test func flagsLockedForeignAndSpecialFiles() throws {

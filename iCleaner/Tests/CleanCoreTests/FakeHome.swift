@@ -35,6 +35,11 @@ final class FakeHome {
         try Data(repeating: 7, count: bytes).write(to: URL(filePath: path(relative)))
     }
 
+    func text(_ relative: String, _ content: String) throws {
+        try directory((relative as NSString).deletingLastPathComponent)
+        try Data(content.utf8).write(to: URL(filePath: path(relative)))
+    }
+
     func link(_ relative: String, to target: String) throws {
         try directory((relative as NSString).deletingLastPathComponent)
         try FileManager.default.createSymbolicLink(atPath: path(relative), withDestinationPath: target)
@@ -51,7 +56,7 @@ final class FakeHome {
     ) -> CleanScanner {
         CleanScanner(environment: .init(
             home: home,
-            launcherDirectories: [path(".local/bin")],
+            launcherDirectories: [path(".local/bin"), path(".grok/bin")],
             processes: FakeProcesses(result: ProcessSnapshot(processes: processes, isComplete: processesComplete)),
             now: { Date().addingTimeInterval(hoursLater * 3600) }
         ))

@@ -32,7 +32,7 @@ public struct CleanScanner: Sendable {
             let home = try HomeDirectory()
             return Environment(
                 home: home,
-                launcherDirectories: [home.path + "/.local/bin", "/opt/homebrew/bin", "/usr/local/bin"],
+                launcherDirectories: [home.path + "/.local/bin", home.path + "/.grok/bin", "/opt/homebrew/bin", "/usr/local/bin"],
                 processes: SystemProcessProvider()
             )
         }
@@ -52,7 +52,7 @@ public struct CleanScanner: Sendable {
     @concurrent
     public func scan(
         rules: [CleanRule] = RuleCatalog.all,
-        onProgress: (@Sendable (CleanRule) -> Void)? = nil
+        onProgress: (@Sendable (Int, CleanRule) -> Void)? = nil
     ) async throws -> ScanReport {
         guard CloudFiles.disableAutomaticDownload() else { throw ScanError.cloudProtectionUnavailable }
         let clock = ContinuousClock()
@@ -60,19 +60,24 @@ public struct CleanScanner: Sendable {
         let pass = Pass(environment: environment)
 
         var results: [RuleResult] = []
-        for rule in rules {
+        for (index, rule) in rules.enumerated() {
             try Task.checkCancellation()
-            onProgress?(rule)
+            onProgress?(index, rule)
             results.append(try pass.scan(rule))
         }
+        try Task.checkCancellation()
         return ScanReport(
             startedAt: pass.now, duration: clock.now - start,
             configProblem: pass.configProblem, results: results
         )
     }
 
-    /// 执行前复核：重新扫描涉及的规则，与确认时的清单逐项比对。
+    /// 执行前复核：重新扫描涉及的规则（进程、启动入口、配置都重新读取），与确认时的清单逐项比对。
     /// 返回不能继续的项和原因；没有出现在结果里的项表示没有变化。
+    ///
+    /// 通过复核不等于可以按路径直接动手：返回之后路径仍可能被替换。执行入口必须逐组复核，
+    /// 并自己从主目录逐级打开，核对 `ancestors` 和每个条目仍与清单一致（见方案 4.1）。
+    @concurrent
     public func recheck(_ approved: [ScanItem]) async throws -> [ScanItem.ID: BlockReason] {
         let ruleIDs = Set(approved.map(\.ruleID))
         let report = try await scan(rules: RuleCatalog.all.filter { ruleIDs.contains($0.id) })
@@ -104,7 +109,9 @@ private struct Pass {
     let snapshot: ProcessSnapshot
     let launchers: LauncherIndex
     let inspector: TreeInspector
-    private let processPaths: [(path: String, process: RunningProcess)]
+    /// 路径和参数已统一写法，避免每个候选项重复计算
+    private let processes: [(path: String, arguments: [String], process: RunningProcess)]
+    private let gradleProjects: Lazy<GradleProjects>
 
     init(environment: CleanScanner.Environment) {
         home = environment.home
@@ -116,7 +123,8 @@ private struct Pass {
         snapshot = environment.processes.snapshot()
         launchers = LauncherIndex(directories: environment.launcherDirectories, home: home)
         inspector = TreeInspector(home: home, policy: PathPolicy(userKept: config.keepPaths), userID: environment.userID)
-        processPaths = snapshot.processes.map { (normalizedName($0.path), $0) }
+        processes = snapshot.processes.map { (normalizedName($0.path), $0.arguments.map(normalizedName), $0) }
+        gradleProjects = Lazy { [home] in try GradleProjects(home: home) }
     }
 
     func scan(_ rule: CleanRule) throws -> RuleResult {
@@ -125,7 +133,7 @@ private struct Pass {
         }
         if config.disabledRules.contains(rule.id) { return result(.disabled) }
         // 可执行规则的根目录不能与禁区或保留名单重叠
-        if rule.action != .reportOnly, let denial = PathPolicy().denial(for: rule.root) { return result(.blocked, [denial]) }
+        if rule.tier != .viewOnly, let denial = PathPolicy().denial(for: rule.root) { return result(.blocked, [denial]) }
 
         let idleHours = config.minIdleHours[rule.id] ?? rule.minIdleHours
         let idleSince = now.addingTimeInterval(-Double(idleHours) * 3600)
@@ -136,6 +144,7 @@ private struct Pass {
                 root: home.handle.openDescendant(rule.root.components),
                 home: home,
                 launchers: launchers,
+                gradleProjects: gradleProjects.value,
                 keepLatest: config.keepLatest[rule.id] ?? rule.keepLatest,
                 idleSince: idleSince
             ).select()
@@ -147,9 +156,10 @@ private struct Pass {
             return result(.blocked, [BlockReason(error)])
         }
 
-        let reasons = rule.action == .reportOnly ? [] : selection.ruleReasons + ruleProblems(rule)
+        let reasons = rule.tier == .viewOnly ? [] : selection.ruleReasons + ruleProblems(rule)
         let items = try selection.candidates.map {
-            try evaluate($0, rule: rule, ruleReasons: reasons, idleSince: idleSince)
+            try Task.checkCancellation()
+            return try evaluate($0, rule: rule, ruleReasons: reasons, idleSince: idleSince)
         }
         return result(.readable, reasons, items)
     }
@@ -160,6 +170,9 @@ private struct Pass {
         if !snapshot.isComplete { reasons.append(BlockReason(.usageUnknown)) }
         if let process = snapshot.processes.first(where: { process in rule.tools.contains { $0.matches(process, now: now) } }) {
             reasons.append(BlockReason(.inUse, "\(process.name)（进程 \(process.id)）"))
+        }
+        if let app = rule.apps.first(where: { app in snapshot.processes.contains { $0.belongs(toApp: app) } }) {
+            reasons.append(BlockReason(.appRunning, app))
         }
         return reasons
     }
@@ -186,8 +199,9 @@ private struct Pass {
                 return item(isKept ? .kept : .blocked, reasons + [rejection.reason])
             }
         }
+        // 只看大小的规则只关心数字全不全
+        if rule.tier == .viewOnly { return item(.reportOnly, manifests.filter { !$0.isComplete }.flatMap(\.issues), manifests) }
         reasons += manifests.flatMap(\.issues)
-        if rule.action == .reportOnly { return item(.reportOnly, reasons, manifests) }
 
         if let process = paths.lazy.compactMap(processRunning(inside:)).first {
             reasons.append(BlockReason(.inUse, "\(process.name)（进程 \(process.id)）"))
@@ -199,9 +213,27 @@ private struct Pass {
         return item(reasons.isEmpty && !manifests.isEmpty ? .ready : .blocked, reasons, manifests)
     }
 
-    /// 可执行文件就在处理对象里面的进程
+    /// 可执行文件在处理对象里面，或者启动参数提到了里面的文件（例如 `node <版本目录>/index.js`）
     private func processRunning(inside path: RelativePath) -> RunningProcess? {
         let target = normalizedName(home.path + "/" + path.description)
-        return processPaths.first { $0.path == target || $0.path.hasPrefix(target + "/") }?.process
+        return processes.first { entry in
+            entry.path == target || entry.path.hasPrefix(target + "/")
+                || entry.arguments.contains { $0 == target || $0.contains(target + "/") }
+        }?.process
+    }
+}
+
+/// 只在用到时计算一次。一次扫描在同一个任务里顺序执行，不跨线程共享。
+private final class Lazy<Value> {
+    private let compute: () throws -> Value
+    private var cached: Value?
+
+    init(_ compute: @escaping () throws -> Value) { self.compute = compute }
+
+    func value() throws -> Value {
+        if let cached { return cached }
+        let value = try compute()
+        cached = value
+        return value
     }
 }

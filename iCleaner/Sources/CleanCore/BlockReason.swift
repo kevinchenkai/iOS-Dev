@@ -5,12 +5,12 @@ public struct BlockReason: Hashable, Sendable {
     public enum Code: String, Sendable {
         // 路径与类型
         case forbiddenPath, keptApp, userKept, symlinkInPath, unexpectedKind, crossVolume
-        case notOwned, locked, unknownType, unreadable, cloudPlaceholder, protectedInside, tooDeep
+        case notOwned, locked, unknownType, unreadable, cloudPlaceholder, protectedInside, linkLeavesItem, tooDeep
         // 使用状态
-        case inUse, usageUnknown, changedRecently, updateInProgress
+        case inUse, appRunning, usageUnknown, changedRecently, updateInProgress
         // 版本判断
-        case latestVersion, currentVersion, newerThanCurrent, currentVersionUnknown
-        case unrecognizedName, unlinkedBundle, sharedBundle, notFinished
+        case latestVersion, currentVersion, newerThanCurrent, sameDateAsCurrent, usedByProject, currentVersionUnknown
+        case unrecognizedName, unlinkedBundle, sharedBundle, incompleteInstall
         // 配置与复核
         case configInvalid, changedSinceScan
     }
@@ -37,19 +37,23 @@ public struct BlockReason: Hashable, Sendable {
         case .unreadable: "有内容无法读取"
         case .cloudPlaceholder: "含有未下载的云端文件"
         case .protectedInside: "里面有受保护的内容"
+        case .linkLeavesItem: "里面有指向外部的链接"
         case .tooDeep: "目录层级过深"
         case .inUse: "正在使用"
+        case .appRunning: "要先退出应用"
         case .usageUnknown: "无法确认是否正在使用"
         case .changedRecently: "最近刚变动过"
         case .updateInProgress: "可能正在更新"
         case .latestVersion: "属于要保留的最新版本"
         case .currentVersion: "当前启动的就是这个版本"
         case .newerThanCurrent: "比当前版本新"
-        case .currentVersionUnknown: "找不到当前版本，无法判断哪些是旧版本"
+        case .sameDateAsCurrent: "和当前版本同一天，分不出先后"
+        case .usedByProject: "有项目在用"
+        case .currentVersionUnknown: "无法确认当前版本，判断不了哪些是旧版本"
         case .unrecognizedName: "名称不符合预期格式"
         case .unlinkedBundle: "没有对应的版本链接，可能正在安装"
         case .sharedBundle: "与其他版本共用"
-        case .notFinished: "尚未下载完"
+        case .incompleteInstall: "安装不完整"
         case .configInvalid: "配置文件无效，已停用所有清理"
         case .changedSinceScan: "扫描之后发生了变化，请重新扫描"
         }

@@ -26,6 +26,8 @@ import Testing
     @Test(arguments: [
         ("Library/Caches/com.tencent.xinWeChat/x", "微信"),
         ("library/caches/COM.TENCENT.XINWECHAT", "微信"),
+        ("Library/Caches/5A4RE8SF68.com.tencent.xinWeChat", "微信"),
+        ("Library/Application Support/5A4RE8SF68.com.tencent.xinWeChat.x", "微信"),
         ("Library/Caches/Microsoft Edge", "Edge"),
         ("Library/Application Support/Google/Chrome/component_crx_cache", "Chrome"),
         ("Library/Application Support/Google", "Chrome"),
@@ -54,12 +56,19 @@ import Testing
     }
 
     @Test func executableRulesHavePreciseRoots() {
-        for rule in RuleCatalog.executable {
+        for rule in RuleCatalog.all where rule.tier != .viewOnly {
             #expect(PathPolicy().denial(for: rule.root) == nil, "\(rule.id)")
-            #expect(rule.action != .reportOnly)
-            #expect(!["Library/Caches", ".local/bin", ".local/share", ".cache"].contains(rule.root.description))
+            #expect(!["Library/Caches", ".local/share", ".cache"].contains(rule.root.description))
+            // 共用目录里只认一种文件名
+            if rule.root.description == ".local/bin" { #expect(rule.id == "agy-old") }
         }
-        #expect(RuleCatalog.reportOnly.allSatisfy { $0.action == .reportOnly && !$0.selectedByDefault })
         #expect(Set(RuleCatalog.all.map(\.id)).count == RuleCatalog.all.count)
+    }
+
+    @Test func tierDecidesActionAndDefault() {
+        #expect(CleanTier.allCases.map(\.action) == [.delete, .trash, .trash, .reportOnly])
+        #expect(CleanTier.allCases.map(\.selectedByDefault) == [true, true, false, false])
+        // 只有这 4 条规则会直接删除，增减都要先改方案
+        #expect(RuleCatalog.all.filter { $0.action == .delete }.map(\.id) == ["homebrew-downloads", "npm-cacache", "pip-http", "node-gyp-headers"])
     }
 }

@@ -25,6 +25,8 @@ public struct ScanItem: Identifiable, Sendable {
     public var allocatedBytes: Int64 { manifests.reduce(0) { $0 + $1.allocatedBytes } }
     public var reclaimableBytes: Int64 { manifests.reduce(0) { $0 + $1.reclaimableBytes } }
     public var fileCount: Int { manifests.reduce(0) { $0 + $1.fileCount } }
+    /// 为 false 时大小只是已读到的部分
+    public var isSizeComplete: Bool { manifests.allSatisfy(\.isComplete) }
     public var latestChange: Date? { manifests.map(\.latestChange).max()?.date }
 }
 
@@ -49,7 +51,11 @@ public struct ScanReport: Sendable {
     public let results: [RuleResult]
 
     public var readyItems: [ScanItem] { results.flatMap(\.items).filter { $0.state == .ready } }
-    public var reclaimableBytes: Int64 { readyItems.reduce(0) { $0 + $1.reclaimableBytes } }
+
+    /// 某一档里可处理项的预计释放量。各档分开算：进废纸篓的要清空后才释放，第 3 档要用户勾选才算数。
+    public func reclaimableBytes(in tier: CleanTier) -> Int64 {
+        results.filter { $0.rule.tier == tier }.flatMap(\.items).filter { $0.state == .ready }.reduce(0) { $0 + $1.reclaimableBytes }
+    }
 }
 
 // MARK: - JSON
@@ -77,6 +83,7 @@ extension ScanReport {
             let reasons: [Reason]
             let allocatedBytes: Int64?
             let reclaimableBytes: Int64?
+            let sizeIsComplete: Bool?
             let fileCount: Int?
             let latestChange: Date?
 
@@ -89,6 +96,7 @@ extension ScanReport {
                 let measured = !item.manifests.isEmpty
                 allocatedBytes = measured ? item.allocatedBytes : nil
                 reclaimableBytes = measured ? item.reclaimableBytes : nil
+                sizeIsComplete = measured ? item.isSizeComplete : nil
                 fileCount = measured ? item.fileCount : nil
                 latestChange = item.latestChange
             }
@@ -97,6 +105,7 @@ extension ScanReport {
         struct Rule: Encodable {
             let id: String
             let title: String
+            let tier: Int
             let root: String
             let action: String
             let selectedByDefault: Bool
@@ -107,27 +116,29 @@ extension ScanReport {
             init(_ result: RuleResult) {
                 id = result.rule.id
                 title = result.rule.title
+                tier = result.rule.tier.rawValue
                 root = result.rule.root.displayPath
                 action = result.rule.action.rawValue
-                selectedByDefault = result.rule.selectedByDefault
+                selectedByDefault = result.rule.tier.selectedByDefault
                 accessStatus = result.access.rawValue
                 reasons = result.reasons.map(Reason.init)
                 items = result.items.map(Item.init)
             }
         }
 
-        let schemaVersion = 1
+        let schemaVersion = 2
         let startedAt: Date
         let seconds: Double
         let configProblem: String?
-        let reclaimableBytes: Int64
+        /// 键是分档编号
+        let reclaimableBytesByTier: [String: Int64]
         let rules: [Rule]
 
         init(_ report: ScanReport) {
             startedAt = report.startedAt
             seconds = Double(report.duration.components.seconds) + Double(report.duration.components.attoseconds) / 1e18
             configProblem = report.configProblem.map { "\($0)" }
-            reclaimableBytes = report.reclaimableBytes
+            reclaimableBytesByTier = Dictionary(uniqueKeysWithValues: CleanTier.allCases.filter { $0 != .viewOnly }.map { ("\($0.rawValue)", report.reclaimableBytes(in: $0)) })
             rules = report.results.map(Rule.init)
         }
     }

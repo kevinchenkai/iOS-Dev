@@ -17,12 +17,28 @@ struct Candidate {
     let name: String
     let targets: [Target]
     var verdict: Verdict = .candidate
+
+    static func blocked(_ name: String, _ code: BlockReason.Code, _ detail: String? = nil) -> Candidate {
+        Candidate(name: name, targets: [], verdict: .blocked(BlockReason(code, detail)))
+    }
 }
 
 struct Selection {
     var candidates: [Candidate] = []
-    /// 影响整条规则的问题，例如找不到当前版本
+    /// 影响整条规则的问题，例如无法确认当前版本
     var ruleReasons: [BlockReason] = []
+}
+
+/// 参与“保留哪些版本”判断的一个版本
+private struct InstalledVersion {
+    let name: String
+    let version: ToolVersion
+    let targets: [Candidate.Target]
+    /// 启动入口指向它
+    let isCurrent: Bool
+    /// 实体文件都在。断链或没装完的不能算数，否则会挤占保留名额。
+    let isComplete: Bool
+    var isShared = false
 }
 
 /// 列出根目录下的候选项，并判断哪些版本要保留。只读。
@@ -31,149 +47,218 @@ struct CandidateSelector {
     let root: DirectoryHandle
     let home: HomeDirectory
     let launchers: LauncherIndex
+    let gradleProjects: () throws -> GradleProjects
     let keepLatest: Int
     let idleSince: Date
 
     func select() throws -> Selection {
         switch rule.selector {
-        case .children(let kinds, let matching): try children(kinds: kinds, matching: matching)
+        case .children(let kinds, let listsOthers, let matching): try children(kinds: kinds, listsOthers: listsOthers, matching: matching)
+        case .nested(let parent, let matching): try nested(parent: parent, matching: matching)
+        case .byRecency(let matching): try byRecency(matching: matching)
         case .claudeVersions: try claudeVersions()
         case .cursorVersions: try cursorVersions()
+        case .grokVersions: try grokVersions()
+        case .gradleUnused: try gradle(inUse: false)
+        case .gradleInUse: try gradle(inUse: true)
         }
     }
 
-    private func children(kinds: Set<FileNode.Kind>, matching: (String) -> Bool) throws -> Selection {
+    private func entries(_ directory: DirectoryHandle) throws -> [String] {
+        try Task.checkCancellation()
+        return try directory.entryNames().filter { $0 != ".DS_Store" }
+    }
+
+    // MARK: - 按名称
+
+    private func children(kinds: Set<FileNode.Kind>, listsOthers: Bool, matching: CleanRule.NameFilter) throws -> Selection {
         var selection = Selection()
-        for name in try root.entryNames() where matching(name) && name != ".DS_Store" {
-            let kind = try root.metadata(name).kind
-            guard kinds.contains(kind) else {
-                selection.candidates.append(Candidate(name: name, targets: [], verdict: .blocked(BlockReason(.unexpectedKind))))
+        for name in try entries(root) {
+            guard matching(name) else {
+                if listsOthers, !name.hasPrefix(".") { selection.candidates.append(.blocked(name, .unrecognizedName)) }
                 continue
             }
-            selection.candidates.append(Candidate(name: name, targets: [.init(components: [name], kind: kind)]))
+            let kind = try root.metadata(name).kind
+            selection.candidates.append(
+                kinds.contains(kind)
+                    ? Candidate(name: name, targets: [.init(components: [name], kind: kind)])
+                    : .blocked(name, .unexpectedKind)
+            )
         }
         return selection
     }
 
-    // MARK: - Claude CLI
+    private func nested(parent: CleanRule.NameFilter, matching: CleanRule.NameFilter) throws -> Selection {
+        var selection = Selection()
+        for parentName in try entries(root) where parent(parentName) {
+            guard try root.metadata(parentName).kind == .directory else { continue }
+            let directory = try root.openChild(parentName)
+            for name in try entries(directory) where matching(name) {
+                let label = parentName + "/" + name
+                let kind = try directory.metadata(name).kind
+                selection.candidates.append(
+                    kind == .directory
+                        ? Candidate(name: label, targets: [.init(components: [parentName, name], kind: kind)])
+                        : .blocked(label, .unexpectedKind)
+                )
+            }
+        }
+        return selection
+    }
+
+    private func byRecency(matching: CleanRule.NameFilter) throws -> Selection {
+        var selection = Selection()
+        var found: [(name: String, changed: Timestamp)] = []
+        for name in try entries(root) {
+            let node = try root.metadata(name)
+            if matching(name), node.kind == .directory {
+                found.append((name, node.latestChange))
+            } else {
+                selection.candidates.append(.blocked(name, .unrecognizedName))
+            }
+        }
+        found.sort { $0.changed > $1.changed }
+        for (index, entry) in found.enumerated() {
+            var candidate = Candidate(name: entry.name, targets: [.init(components: [entry.name], kind: .directory)])
+            if index < keepLatest { candidate.verdict = .kept(BlockReason(.latestVersion)) }
+            selection.candidates.append(candidate)
+        }
+        return selection
+    }
+
+    // MARK: - 按版本
+
+    /// 保留当前的、最新的、比当前新的和分不出先后的，其余为候选
+    private func retain(_ versions: [InstalledVersion], into selection: inout Selection) {
+        let current = versions.filter(\.isCurrent)
+        // 入口指向的版本必须真实完整，否则不知道清掉旧版后还剩什么能用
+        guard launchers.isComplete, !current.isEmpty, current.allSatisfy(\.isComplete) else {
+            selection.ruleReasons.append(BlockReason(.currentVersionUnknown))
+            selection.candidates += versions.map {
+                Candidate(name: $0.name, targets: $0.targets, verdict: $0.isComplete ? .candidate : .blocked(BlockReason(.incompleteInstall)))
+            }
+            return
+        }
+        func isOlder(_ a: ToolVersion, than b: ToolVersion) -> Bool { a.compare(b) == .orderedAscending }
+        let newestCurrent = current.map(\.version).max(by: isOlder)!
+        let ranked = versions.filter(\.isComplete).map(\.version).sorted { isOlder($1, than: $0) }
+        let oldestKept = ranked.prefix(keepLatest).last
+
+        for version in versions {
+            let order = version.version.compare(newestCurrent)
+            let verdict: Candidate.Verdict = if version.isCurrent {
+                .kept(BlockReason(.currentVersion))
+            } else if !version.isComplete {
+                .blocked(BlockReason(.incompleteInstall))
+            } else if order == .orderedDescending {
+                .kept(BlockReason(.newerThanCurrent))
+            } else if order == .orderedSame {
+                .kept(BlockReason(.sameDateAsCurrent))
+            } else if let oldestKept, !isOlder(version.version, than: oldestKept) {
+                .kept(BlockReason(.latestVersion))
+            } else if version.isShared {
+                .blocked(BlockReason(.sharedBundle))
+            } else {
+                .candidate
+            }
+            selection.candidates.append(Candidate(name: version.name, targets: version.targets, verdict: verdict))
+        }
+    }
 
     /// 布局：`versions/<版本>` 链接到 `versions/bundles/<版本>@<哈希>/claude.app/…`；更早的版本直接是一个可执行文件
     private func claudeVersions() throws -> Selection {
-        struct Version {
-            let name: String
-            let version: ToolVersion
-            let bundle: String?
-            let kind: FileNode.Kind
-        }
         var selection = Selection()
-        var versions: [Version] = []
-
-        let names = try root.entryNames()
-        for name in names where name != ".DS_Store" && name != "bundles" {
-            let kind = try root.metadata(name).kind
-            if let version = ToolVersion.semantic(name) {
-                if kind == .file {
-                    versions.append(Version(name: name, version: version, bundle: nil, kind: kind))
-                    continue
-                }
-                if kind == .symlink, let bundle = Self.bundleName(linkTarget: try root.readLink(name), version: name) {
-                    versions.append(Version(name: name, version: version, bundle: bundle, kind: kind))
-                    continue
-                }
-            }
-            selection.candidates.append(Candidate(name: name, targets: [], verdict: .blocked(BlockReason(.unrecognizedName))))
-        }
-
+        var versions: [InstalledVersion] = []
+        var bundleOf: [String: String] = [:]
+        /// 每个 bundle 被几个链接引用。看不懂的链接也要算，它们同样依赖实体。
+        var references: [String: Int] = [:]
+        /// 被同目录下其他链接当作目标的版本
+        var aliased: Set<String> = []
         let launched = launchers.targets(inside: rule.root)
-        let current = versions.filter { version in
-            launched.contains { target in
-                target[0] == version.name || (target.count > 1 && target[0] == "bundles" && target[1] == version.bundle)
+
+        let names = try entries(root)
+        for name in names where normalizedName(name) != "bundles" {
+            let node = try root.metadata(name)
+            var target: RelativePath?
+            if node.kind == .symlink {
+                let written = try root.readLink(name)
+                target = try? RelativePath(written)
+                if let inside = LauncherIndex.resolve(written, from: root.path, home: root.path)?.components.map(normalizedName) {
+                    if inside[0] != "bundles" {
+                        aliased.insert(inside[0])
+                    } else if inside.count > 1 {
+                        references[inside[1], default: 0] += 1
+                    }
+                }
+            }
+            guard let version = ToolVersion.semantic(name) else {
+                selection.candidates.append(.blocked(name, .unrecognizedName))
+                continue
+            }
+            if node.kind == .file {
+                versions.append(InstalledVersion(
+                    name: name, version: version, targets: [.init(components: [name], kind: .file)],
+                    isCurrent: launched.contains { $0[0] == normalizedName(name) }, isComplete: node.size > 0
+                ))
+            } else if let target, let bundle = Self.bundleName(linkTarget: target, version: name) {
+                bundleOf[name] = normalizedName(bundle)
+                versions.append(InstalledVersion(
+                    name: name, version: version,
+                    targets: [.init(components: [name], kind: .symlink), .init(components: ["bundles", bundle], kind: .directory)],
+                    isCurrent: launched.contains {
+                        $0[0] == normalizedName(name) || ($0.count > 1 && $0[0] == "bundles" && $0[1] == normalizedName(bundle))
+                    },
+                    isComplete: isNonEmptyFile(target.components)
+                ))
+            } else {
+                selection.candidates.append(.blocked(name, .unrecognizedName))
             }
         }
-        selection.ruleReasons = currentVersionProblems(found: !current.isEmpty)
-
-        let latest = Set(versions.sorted { $0.version > $1.version }.prefix(keepLatest).map(\.name))
-        let newestCurrent = current.map(\.version).max()
-        let bundleUsers = Dictionary(grouping: versions.filter { $0.bundle != nil }, by: { $0.bundle! })
-
-        for version in versions {
-            var targets = [Candidate.Target(components: [version.name], kind: version.kind)]
-            if let bundle = version.bundle { targets.append(.init(components: ["bundles", bundle], kind: .directory)) }
-            var candidate = Candidate(name: version.name, targets: targets)
-            if current.contains(where: { $0.name == version.name }) {
-                candidate.verdict = .kept(BlockReason(.currentVersion))
-            } else if latest.contains(version.name) {
-                candidate.verdict = .kept(BlockReason(.latestVersion))
-            } else if let newestCurrent, version.version > newestCurrent {
-                candidate.verdict = .kept(BlockReason(.newerThanCurrent))
-            } else if let bundle = version.bundle, bundleUsers[bundle]!.count > 1 {
-                candidate.verdict = .blocked(BlockReason(.sharedBundle))
-            }
-            selection.candidates.append(candidate)
+        for index in versions.indices {
+            let name = versions[index].name
+            versions[index].isShared = aliased.contains(normalizedName(name)) || bundleOf[name].map { references[$0, default: 0] > 1 } ?? false
         }
+        retain(versions, into: &selection)
 
         if names.contains("bundles") {
-            for bundle in try root.openChild("bundles").entryNames() where bundle != ".DS_Store" && bundleUsers[bundle] == nil {
-                selection.candidates.append(Candidate(
-                    name: "bundles/" + bundle, targets: [], verdict: .blocked(BlockReason(.unlinkedBundle))
-                ))
+            for bundle in try entries(root.openChild("bundles")) where references[normalizedName(bundle)] == nil {
+                selection.candidates.append(.blocked("bundles/" + bundle, .unlinkedBundle))
             }
         }
         return selection
     }
 
     /// 只认 `bundles/<同一版本>@…/…` 这种相对链接，其余写法都当作看不懂
-    static func bundleName(linkTarget: String, version: String) -> String? {
-        guard let target = try? RelativePath(linkTarget), target.components.count >= 2,
-              target.components[0] == "bundles", target.components[1].hasPrefix(version + "@") else { return nil }
-        return target.components[1]
+    static func bundleName(linkTarget: RelativePath, version: String) -> String? {
+        let parts = linkTarget.components
+        guard parts.count > 2, parts[0] == "bundles", parts[1].hasPrefix(version + "@") else { return nil }
+        return parts[1]
     }
 
-    // MARK: - cursor-agent
-
-    /// 布局：`versions/<日期>-<哈希>/`。更新时先下载到以 `.` 开头的同名目录，完成后才改名
+    /// 布局：`versions/<日期>-<哈希>/cursor-agent`。更新时先下载到以 `.` 开头的同名目录，完成后才改名
     private func cursorVersions() throws -> Selection {
         var selection = Selection()
-        var versions: [(name: String, version: ToolVersion)] = []
+        var versions: [InstalledVersion] = []
         let current = Set(launchers.targets(inside: rule.root).map { $0[0] })
 
-        for name in try root.entryNames() where name != ".DS_Store" {
+        for name in try entries(root) {
             let isStaged = name.hasPrefix(".")
             let kind = try root.metadata(name).kind
             guard kind == .directory, let version = ToolVersion.dated(isStaged ? String(name.dropFirst()) : name) else {
-                selection.candidates.append(Candidate(name: name, targets: [], verdict: .blocked(BlockReason(.unrecognizedName))))
+                selection.candidates.append(.blocked(name, .unrecognizedName))
                 continue
             }
-            guard isStaged else {
-                versions.append((name, version))
-                continue
-            }
-            var candidate = Candidate(name: name, targets: [.init(components: [name], kind: .directory)])
-            if current.contains(name) {
-                candidate.verdict = .kept(BlockReason(.currentVersion))
-            } else if try root.openChild(name).entryNames().contains("cursor-agent") {
+            let targets = [Candidate.Target(components: [name], kind: .directory)]
+            let isCurrent = current.contains(normalizedName(name)), isComplete = isNonEmptyFile([name, "cursor-agent"])
+            if isStaged, !isCurrent {
                 // 有启动文件就不是没下载完的残留
-                candidate.verdict = .blocked(BlockReason(.unrecognizedName))
+                selection.candidates.append(isComplete ? .blocked(name, .unrecognizedName) : Candidate(name: name, targets: targets))
+            } else {
+                versions.append(InstalledVersion(name: name, version: version, targets: targets, isCurrent: isCurrent, isComplete: isComplete))
             }
-            selection.candidates.append(candidate)
         }
-
-        let currentVersion = versions.filter { current.contains($0.name) }.map(\.version).max()
-        selection.ruleReasons = currentVersionProblems(found: currentVersion != nil)
+        retain(versions, into: &selection)
         if try isCursorUpdating() { selection.ruleReasons.append(BlockReason(.updateInProgress)) }
-
-        let latest = Set(versions.sorted { $0.version > $1.version }.prefix(keepLatest).map(\.name))
-        for (name, version) in versions {
-            var candidate = Candidate(name: name, targets: [.init(components: [name], kind: .directory)])
-            if current.contains(name) {
-                candidate.verdict = .kept(BlockReason(.currentVersion))
-            } else if latest.contains(name) {
-                candidate.verdict = .kept(BlockReason(.latestVersion))
-            } else if let currentVersion, version > currentVersion {
-                candidate.verdict = .kept(BlockReason(.newerThanCurrent))
-            }
-            selection.candidates.append(candidate)
-        }
         return selection
     }
 
@@ -186,7 +271,81 @@ struct CandidateSelector {
         }
     }
 
-    private func currentVersionProblems(found: Bool) -> [BlockReason] {
-        found && launchers.isComplete ? [] : [BlockReason(.currentVersionUnknown)]
+    /// 布局：`downloads/grok-<版本>-macos-aarch64`，`~/.grok/bin` 里的链接指向当前版本
+    private func grokVersions() throws -> Selection {
+        var selection = Selection()
+        var versions: [InstalledVersion] = []
+        let current = Set(launchers.targets(inside: rule.root).map { $0[0] })
+        for name in try entries(root) {
+            let node = try root.metadata(name)
+            let prefix = "grok-", suffix = "-macos-aarch64"
+            guard node.kind == .file, name.hasPrefix(prefix), name.hasSuffix(suffix), name.count > prefix.count + suffix.count,
+                  let version = ToolVersion.semantic(String(name.dropFirst(prefix.count).dropLast(suffix.count))) else {
+                selection.candidates.append(.blocked(name, .unrecognizedName))
+                continue
+            }
+            versions.append(InstalledVersion(
+                name: name, version: version, targets: [.init(components: [name], kind: .file)],
+                isCurrent: current.contains(normalizedName(name)), isComplete: node.size > 0
+            ))
+        }
+        retain(versions, into: &selection)
+        return selection
+    }
+
+    private func isNonEmptyFile(_ components: [String]) -> Bool {
+        guard let name = components.last, let directory = try? root.openDescendant(components.dropLast()),
+              let node = try? directory.metadata(name) else { return false }
+        return node.kind == .file && node.size > 0
+    }
+
+    // MARK: - Gradle
+
+    /// 一个版本的缓存、发行包和守护进程日志算作一组；公共缓存单独列
+    private func gradle(inUse: Bool) throws -> Selection {
+        var selection = Selection()
+        var targets: [String: [Candidate.Target]] = [:]
+        func collect(_ path: [String], version: (String) -> String?) throws {
+            let directory: DirectoryHandle
+            do { directory = try root.openDescendant(path) } catch FileSystemError.notFound { return }
+            for name in try entries(directory) {
+                guard let version = version(name), ToolVersion.gradle(version) != nil,
+                      try directory.metadata(name).kind == .directory else { continue }
+                targets[version, default: []].append(.init(components: path + [name], kind: .directory))
+            }
+        }
+        try collect(["caches"]) { $0 }
+        try collect(["wrapper", "dists"]) { name in
+            let parts = name.split(separator: "-")
+            return parts.count == 3 && parts[0] == "gradle" && ["bin", "all"].contains(parts[2]) ? String(parts[1]) : nil
+        }
+        try collect(["daemon"]) { $0 }
+
+        let projects = try gradleProjects()
+        let used = projects.versions.compactMap(ToolVersion.gradle)
+        func isUsed(_ name: String) -> Bool { used.contains { $0.compare(ToolVersion.gradle(name)!) == .orderedSame } }
+        let names = targets.keys.sorted { ToolVersion.gradle($0)!.compare(ToolVersion.gradle($1)!) == .orderedAscending }
+
+        if inUse {
+            for name in names where isUsed(name) { selection.candidates.append(Candidate(name: name, targets: targets[name]!)) }
+            for shared in ["modules-2", "build-cache-1"] {
+                guard let caches = try? root.openChild("caches"), let node = try? caches.metadata(shared), node.kind == .directory else { continue }
+                selection.candidates.append(Candidate(name: shared, targets: [.init(components: ["caches", shared], kind: .directory)]))
+            }
+            return selection
+        }
+
+        // 一个项目都没找到，或者有目录读不出来，就不能断定旧版本没人用
+        if !projects.isComplete || used.isEmpty { selection.ruleReasons.append(BlockReason(.currentVersionUnknown)) }
+        for name in names {
+            var candidate = Candidate(name: name, targets: targets[name]!)
+            if isUsed(name) {
+                candidate.verdict = .kept(BlockReason(.usedByProject))
+            } else if !used.isEmpty, used.allSatisfy({ $0.compare(ToolVersion.gradle(name)!) == .orderedAscending }) {
+                candidate.verdict = .kept(BlockReason(.newerThanCurrent))
+            }
+            selection.candidates.append(candidate)
+        }
+        return selection
     }
 }

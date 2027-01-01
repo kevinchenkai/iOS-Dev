@@ -9,6 +9,8 @@ public struct RuleConfig: Sendable, Equatable {
         case unknownField(String)
         case unknownRule(String)
         case loosens(String)
+        /// 对这条规则不起作用的设置。不能默默忽略，否则会以为保护已生效。
+        case notApplicable(String)
         case badPath(String)
     }
 
@@ -38,6 +40,7 @@ public struct RuleConfig: Sendable, Equatable {
             for (id, value) in values.sorted(by: { $0.key < $1.key }) {
                 guard let rule = byID[id] else { throw .unknownRule(id) }
                 guard value >= rule[keyPath: minimum], value <= 24 * 3650 else { throw .loosens(id) }
+                guard rule.tier != .viewOnly, minimum != \.keepLatest || rule.keepLatest > 0 else { throw .notApplicable(id) }
             }
         }
 

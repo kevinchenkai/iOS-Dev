@@ -46,7 +46,12 @@ struct CommandLineTool {
 
     static func describe(_ report: ScanReport) -> String {
         var lines: [String] = []
+        var tier: CleanTier?
         for result in report.results {
+            if result.rule.tier != tier {
+                tier = result.rule.tier
+                lines.append("\n== 第 \(result.rule.tier.rawValue) 档　\(result.rule.tier.title)")
+            }
             let action = switch result.rule.action {
             case .delete: "直接删除"
             case .trash: "废纸篓"
@@ -67,13 +72,15 @@ struct CommandLineTool {
                 case .kept: "保留　"
                 case .reportOnly: "只显示"
                 }
-                let size = item.manifests.isEmpty ? "" : "占用 \(format(item.allocatedBytes))，预计释放 \(format(item.reclaimableBytes))"
+                let size = item.manifests.isEmpty ? "" : (item.isSizeComplete ? "" : "至少") + "占用 \(format(item.allocatedBytes))" + (item.state == .reportOnly ? "" : "，预计释放 \(format(item.reclaimableBytes))")
                 let reasons = item.reasons.isEmpty ? "" : "（" + item.reasons.map(\.message).joined(separator: "；") + "）"
                 lines.append("  \(state) \(item.name)  \(size)\(reasons)")
             }
         }
         lines.append("")
-        lines.append("可清理合计，预计释放 \(format(report.reclaimableBytes))")
+        for tier in CleanTier.allCases where tier != .viewOnly {
+            lines.append("第 \(tier.rawValue) 档可清理，预计释放 \(format(report.reclaimableBytes(in: tier)))\(tier.action == .trash ? "（清空废纸篓后）" : "")")
+        }
         if let problem = report.configProblem { lines.append("配置文件无效：\(problem)") }
         return lines.joined(separator: "\n")
     }

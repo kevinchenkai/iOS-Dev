@@ -7,6 +7,8 @@ public enum FileSystemError: Error, Equatable {
     case isSymlink(String)
     case notDirectory(String)
     case crossesVolume(String)
+    /// 读取元数据之后、打开之前被换成了别的对象，或遍历期间有变动
+    case changed(String)
     case unreadableName(String)
     case failed(String, code: Int32)
 
@@ -51,7 +53,8 @@ public final class DirectoryHandle: Sendable {
     }
 
     /// 打开直属子目录。是链接、不是目录或在另一个卷上都会失败。
-    public func openChild(_ name: String) throws -> DirectoryHandle {
+    /// - Parameter expected: 之前读到的元数据；打开的若不是同一个对象则失败
+    public func openChild(_ name: String, expecting expected: FileNode? = nil) throws -> DirectoryHandle {
         guard RelativePath.isValid(name) else { throw PathError.invalidComponent(name) }
         let childPath = path + "/" + name
         let fd = openat(descriptor, name, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW)
@@ -65,6 +68,7 @@ public final class DirectoryHandle: Sendable {
         }
         let child = try DirectoryHandle(descriptor: fd, path: childPath)
         guard child.node.device == node.device else { throw FileSystemError.crossesVolume(childPath) }
+        if let expected, child.node != expected { throw FileSystemError.changed(childPath) }
         return child
     }
 
@@ -73,6 +77,13 @@ public final class DirectoryHandle: Sendable {
         var current = self
         for name in components { current = try current.openChild(name) }
         return current
+    }
+
+    /// 确认从打开到现在，目录里的条目没有增减
+    func verifyUnchanged() throws {
+        var st = stat()
+        guard fstat(descriptor, &st) == 0 else { throw FileSystemError.current(path) }
+        guard FileNode(st) == node else { throw FileSystemError.changed(path) }
     }
 
     /// 读取直属子项的元数据，不跟随链接
@@ -98,6 +109,12 @@ public final class DirectoryHandle: Sendable {
 
     /// 直属子项名称，已排序，含隐藏项
     public func entryNames() throws -> [String] {
+        try entries().map(\.name)
+    }
+
+    /// 直属子项的名称和类型，已排序。类型是列目录时顺带得到的，只适合决定往哪走；
+    /// 文件系统没给时为 nil，要自己查元数据。安全判断一律用 `metadata`。
+    func entries() throws -> [(name: String, kind: FileNode.Kind?)] {
         // 另开一个描述符，读取位置互不影响
         let fd = openat(descriptor, ".", O_RDONLY | O_DIRECTORY | O_CLOEXEC)
         guard fd >= 0 else { throw FileSystemError.current(path) }
@@ -108,20 +125,43 @@ public final class DirectoryHandle: Sendable {
         }
         defer { closedir(stream) }
 
-        var names: [String] = []
+        let nameOffset = MemoryLayout<dirent>.offset(of: \.d_name)!
+        var found: [(name: String, kind: FileNode.Kind?)] = []
         while true {
             errno = 0
             guard let entry = readdir(stream) else {
                 guard errno == 0 else { throw FileSystemError.current(path) }
                 break
             }
-            let name = withUnsafeBytes(of: entry.pointee.d_name) {
-                String(validating: $0.prefix(Int(entry.pointee.d_namlen)), as: UTF8.self)
+            // 系统返回的是变长记录，只能按实际长度读，不能把整个 d_name 复制出来
+            let length = Int(entry.pointee.d_namlen)
+            guard nameOffset + length <= Int(entry.pointee.d_reclen) else { throw FileSystemError.unreadableName(path) }
+            let bytes = UnsafeRawBufferPointer(start: UnsafeRawPointer(entry) + nameOffset, count: length)
+            guard let name = String(validating: bytes, as: UTF8.self) else { throw FileSystemError.unreadableName(path) }
+            if name == "." || name == ".." { continue }
+            let kind: FileNode.Kind? = switch Int32(entry.pointee.d_type) {
+            case DT_DIR: .directory
+            case DT_REG: .file
+            case DT_LNK: .symlink
+            case DT_UNKNOWN: nil
+            default: .other
             }
-            guard let name else { throw FileSystemError.unreadableName(path) }
-            if name != "." && name != ".." { names.append(name) }
+            found.append((name, kind))
+            if found.count.isMultiple(of: 1024) { try Task.checkCancellation() }
         }
-        return names.sorted()
+        return found.sorted { $0.name < $1.name }
+    }
+
+    /// 读取一个小文本文件，不跟随链接。只给识别项目配置用，扫描候选项时不读内容。
+    func readSmallFile(_ name: String, limit: Int = 64 * 1024) throws -> String {
+        guard RelativePath.isValid(name) else { throw PathError.invalidComponent(name) }
+        let fd = openat(descriptor, name, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK)
+        guard fd >= 0 else { throw FileSystemError.current(path + "/" + name) }
+        defer { close(fd) }
+        var buffer = [UInt8](repeating: 0, count: limit)
+        let length = read(fd, &buffer, limit)
+        guard length >= 0 else { throw FileSystemError.current(path + "/" + name) }
+        return String(decoding: buffer.prefix(length), as: UTF8.self)
     }
 
     /// 文件独占的字节数：不含与其他克隆共享的块，也就是删掉后真正能腾出的空间。

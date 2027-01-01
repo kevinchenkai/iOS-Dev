@@ -14,6 +14,9 @@ final class ScanModel {
 
     private(set) var phase: Phase = .idle
     private var task: Task<Void, Never>?
+    /// 进度消息各自独立送达，可能乱序，也可能来自上一次扫描；只接受本次扫描里更靠后的
+    private var scanID = 0
+    private var lastStep = -1
 
     var isScanning: Bool {
         if case .scanning = phase { true } else { false }
@@ -21,13 +24,16 @@ final class ScanModel {
 
     func start() {
         guard task == nil else { return }
+        scanID += 1
+        lastStep = -1
         phase = .scanning("")
+        let id = scanID
         task = Task {
             do {
-                let scanner = CleanScanner(environment: try .live())
-                let report = try await scanner.scan { rule in
-                    Task { @MainActor [weak self] in self?.showProgress(rule.title) }
+                let report = try await Self.scan { step, rule in
+                    Task { @MainActor [weak self] in self?.showProgress(rule.title, step: step, of: id) }
                 }
+                try Task.checkCancellation()
                 phase = .finished(report)
             } catch is CancellationError {
                 phase = .idle
@@ -42,8 +48,14 @@ final class ScanModel {
         task?.cancel()
     }
 
-    /// 进度消息可能晚于结果到达，只在扫描中更新
-    private func showProgress(_ title: String) {
-        if isScanning { phase = .scanning(title) }
+    @concurrent
+    private nonisolated static func scan(onProgress: @escaping @Sendable (Int, CleanRule) -> Void) async throws -> ScanReport {
+        try await CleanScanner(environment: .live()).scan(onProgress: onProgress)
+    }
+
+    private func showProgress(_ title: String, step: Int, of id: Int) {
+        guard isScanning, id == scanID, step > lastStep else { return }
+        lastStep = step
+        phase = .scanning(title)
     }
 }

@@ -55,8 +55,9 @@ public struct PathPolicy: Sendable {
     ].map { Entry($0, label: "~/" + $0) }
 
     private static let kept: [Entry] = [
-        ("微信", ["Library/Caches/com.tencent.xinWeChat*", "Library/Application Support/com.tencent.xinWeChat*",
-                "Library/Containers/com.tencent.xinWeChat*", "Library/Group Containers/*.com.tencent.xinWeChat*"]),
+        ("微信", ["Caches", "Application Support", "Containers", "Group Containers"].flatMap {
+            ["Library/\($0)/com.tencent.xinWeChat*", "Library/\($0)/*.com.tencent.xinWeChat*"]
+        }),
         ("Edge", ["Library/Caches/Microsoft Edge", "Library/Caches/com.microsoft.edgemac*", "Library/Caches/com.microsoft.EdgeUpdater",
                   "Library/Application Support/Microsoft Edge", "Library/Application Support/Microsoft/EdgeUpdater"]),
         ("Chrome", ["Library/Caches/Google/Chrome", "Library/Caches/com.google.Chrome*", "Library/Application Support/Google/Chrome"]),

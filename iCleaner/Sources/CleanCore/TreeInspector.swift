@@ -6,9 +6,22 @@ public struct ManifestEntry: Hashable, Sendable {
     public let node: FileNode
 }
 
+/// 目录的身份，不含时间：旁边的文件增减不影响它
+public struct DirectoryIdentity: Hashable, Sendable {
+    public let device: Int32
+    public let inode: UInt64
+
+    init(_ node: FileNode) {
+        device = node.device
+        inode = node.inode
+    }
+}
+
 /// 一个处理对象的完整清单。确认时绑定它，执行前重新生成一份逐项比对。
 public struct TreeManifest: Sendable {
     public let target: RelativePath
+    /// 从主目录到直接上级的每一级目录。执行时重新打开路径，必须还是同一批目录。
+    public let ancestors: [DirectoryIdentity]
     public let entries: [ManifestEntry]
     /// 占用，按实际分配块统计，与 `du` 一致
     public let allocatedBytes: Int64
@@ -19,8 +32,16 @@ public struct TreeManifest: Sendable {
     /// 不为空时不能处理
     public let issues: [BlockReason]
 
+    /// 整棵子树都统计到了。为 false 时大小只是已读到的部分。
+    public var isComplete: Bool {
+        let partial: Set<BlockReason.Code> = [
+            .unreadable, .cloudPlaceholder, .crossVolume, .tooDeep, .protectedInside, .notOwned, .locked, .changedSinceScan,
+        ]
+        return !issues.contains { partial.contains($0.code) }
+    }
+
     public func hasSameContents(as other: TreeManifest) -> Bool {
-        target == other.target && entries == other.entries
+        target == other.target && ancestors == other.ancestors && entries == other.entries
     }
 }
 
@@ -36,11 +57,15 @@ struct TreeInspector {
     func inspect(_ target: RelativePath, expecting kind: FileNode.Kind) throws -> TreeManifest {
         if let denial = policy.denial(for: target) { throw Rejection(denial) }
 
-        let parent: DirectoryHandle
+        var parent = home.handle
+        var ancestors = [DirectoryIdentity(parent.node)]
         let node: FileNode
         let name = target.components.last!
         do {
-            parent = try home.handle.openDescendant(target.components.dropLast())
+            for component in target.components.dropLast() {
+                parent = try parent.openChild(component)
+                ancestors.append(DirectoryIdentity(parent.node))
+            }
             node = try parent.metadata(name)
         } catch let error as FileSystemError {
             throw Rejection(BlockReason(error))
@@ -48,16 +73,15 @@ struct TreeInspector {
         guard node.kind == kind else { throw Rejection(BlockReason(.unexpectedKind)) }
         guard node.device == home.handle.node.device else { throw Rejection(BlockReason(.crossVolume)) }
 
-        var walk = Walk(policy: policy, userID: userID, device: node.device)
-        walk.record(node, path: "", in: parent, name: name)
-        if kind == .directory, !node.isCloudPlaceholder {
+        var walk = Walk(policy: policy, userID: userID, device: node.device, itemPath: home.path + "/" + target.description)
+        if walk.record(node, path: "", in: parent, name: name) {
             do {
-                try walk.visit(parent.openChild(name), prefix: "", depth: 1)
+                try walk.visit(parent.openChild(name, expecting: node), prefix: "", depth: 1)
             } catch let error as FileSystemError {
                 walk.add(BlockReason(error))
             }
         }
-        return walk.manifest(for: target)
+        return walk.manifest(for: target, ancestors: ancestors)
     }
 
     struct Rejection: Error {
@@ -69,6 +93,7 @@ struct TreeInspector {
         let policy: PathPolicy
         let userID: UInt32
         let device: Int32
+        let itemPath: String
 
         var entries: [ManifestEntry] = []
         var issues: [BlockReason] = []
@@ -97,27 +122,45 @@ struct TreeInspector {
                     add(BlockReason(error, at: path))
                     continue
                 }
-                record(node, path: path, in: directory, name: name)
-
-                guard node.kind == .directory, !node.isCloudPlaceholder, node.device == device else { continue }
+                guard record(node, path: path, in: directory, name: name) else { continue }
                 do {
-                    try visit(directory.openChild(name), prefix: path + "/", depth: depth + 1)
+                    try visit(directory.openChild(name, expecting: node), prefix: path + "/", depth: depth + 1)
                 } catch let error as FileSystemError {
                     add(BlockReason(error, at: path))
                 }
             }
+            try directory.verifyUnchanged()
         }
 
-        mutating func record(_ node: FileNode, path: String, in directory: DirectoryHandle, name: String) {
+        /// 记入清单并检查。返回是否可以继续进入这个目录；有问题的目录不再往里读。
+        mutating func record(_ node: FileNode, path: String, in directory: DirectoryHandle, name: String) -> Bool {
             entries.append(ManifestEntry(path: path, node: node))
             let place = path.isEmpty ? nil : path
 
-            if !path.isEmpty, policy.isForbiddenName(name) { add(BlockReason(.protectedInside, path)) }
-            if node.isCloudPlaceholder { add(BlockReason(.cloudPlaceholder, place)) }
-            if node.device != device { return add(BlockReason(.crossVolume, place)) }
-            if node.ownerID != userID { add(BlockReason(.notOwned, place)) }
-            if node.isLocked { add(BlockReason(.locked, place)) }
-            if node.kind == .other { add(BlockReason(.unknownType, place)) }
+            var problems: [BlockReason.Code] = []
+            if !path.isEmpty, policy.isForbiddenName(name) { problems.append(.protectedInside) }
+            if node.isCloudPlaceholder { problems.append(.cloudPlaceholder) }
+            if node.device != device { problems.append(.crossVolume) }
+            if node.ownerID != userID { problems.append(.notOwned) }
+            if node.isLocked { problems.append(.locked) }
+            if node.kind == .other { problems.append(.unknownType) }
+            if node.kind == .symlink, !path.isEmpty, !linkStaysInside(path: path, name: name, in: directory) { problems.append(.linkLeavesItem) }
+            for problem in problems { add(BlockReason(problem, place)) }
+
+            if node.device == device { count(node, in: directory, name: name) }
+            return node.kind == .directory && problems.isEmpty
+        }
+
+        /// 包内部常有 `Versions/Current` 这类相对链接，不算问题；指向外面的才拦
+        private func linkStaysInside(path: String, name: String, in directory: DirectoryHandle) -> Bool {
+            guard let target = try? directory.readLink(name) else { return false }
+            let location = (itemPath + "/" + path as NSString).deletingLastPathComponent
+            let item = itemPath.split(separator: "/").map(String.init)
+            let parts = LauncherIndex.lexicalComponents(target, from: location)
+            return parts.count >= item.count && zip(item, parts).allSatisfy(isSameName)
+        }
+
+        private mutating func count(_ node: FileNode, in directory: DirectoryHandle, name: String) {
             if node.kind != .directory { fileCount += 1 }
 
             if node.kind != .directory, node.linkCount > 1 {
@@ -138,10 +181,11 @@ struct TreeInspector {
             return min(directory.privateBytes(name) ?? 0, node.allocatedBytes)
         }
 
-        func manifest(for target: RelativePath) -> TreeManifest {
+        func manifest(for target: RelativePath, ancestors: [DirectoryIdentity]) -> TreeManifest {
             let complete = hardLinks.values.filter { $0.seen == $0.total }.reduce(Int64(0)) { $0 + $1.bytes }
             return TreeManifest(
                 target: target,
+                ancestors: ancestors,
                 entries: entries,
                 allocatedBytes: allocated,
                 reclaimableBytes: reclaimable + complete,
@@ -159,6 +203,7 @@ extension BlockReason {
         case .isSymlink: BlockReason(.symlinkInPath, path)
         case .crossesVolume: BlockReason(.crossVolume, path)
         case .notDirectory: BlockReason(.unexpectedKind, path)
+        case .changed: BlockReason(.changedSinceScan, path)
         // 遍历途中消失也算“读不到”，由调用方重新扫描
         case .notFound, .permissionDenied, .unreadableName, .failed: BlockReason(.unreadable, path)
         }

@@ -22,6 +22,9 @@ import Testing
         (#"{"version":1,"minIdleHours":{"claude-cli-versions":0}}"#, .loosens("claude-cli-versions")),
         (#"{"version":1,"minIdleHours":{"claude-cli-versions":-5}}"#, .loosens("claude-cli-versions")),
         (#"{"version":1,"minIdleHours":{"nope":5}}"#, .unknownRule("nope")),
+        // 不起作用的设置要报错，不能让人以为生效了
+        (#"{"version":1,"keepLatest":{"npm-cacache":5}}"#, .notApplicable("npm-cacache")),
+        (#"{"version":1,"minIdleHours":{"android-avd":5}}"#, .notApplicable("android-avd")),
         (#"{"version":1,"keepPaths":["/etc"]}"#, .badPath("/etc")),
         (#"{"version":1,"keepPaths":["~/../x"]}"#, .badPath("~/../x")),
         (#"{"version":1,"keepPaths":"~/x"}"#, .malformed("keepPaths 类型不对")),
@@ -47,15 +50,16 @@ import Testing
 
     @Test func narrowingTakesEffect() async throws {
         let fake = try FakeHome()
-        try fake.file("Library/Caches/Homebrew/downloads/a")
-        try fake.file("Library/Caches/Homebrew/downloads/b")
+        let hash = String(repeating: "0", count: 64)
+        try fake.file("Library/Caches/Homebrew/downloads/\(hash)--a")
+        try fake.file("Library/Caches/Homebrew/downloads/\(hash)--b")
         try fake.file("Library/Caches/pip/http/x")
         try fake.file(".npm/_cacache/x")
-        try fake.config(#"{"version":1,"disabledRules":["pip-http"],"minIdleHours":{"npm-cacache":72},"keepPaths":["~/Library/Caches/Homebrew/downloads/B"]}"#)
+        try fake.config(#"{"version":1,"disabledRules":["pip-http"],"minIdleHours":{"npm-cacache":72},"keepPaths":["~/Library/Caches/Homebrew/downloads/\#(hash)--B"]}"#)
         let report = try await fake.scanner().scan()
-        #expect(report.readyItems.map(\.id) == ["homebrew-downloads/a"])
+        #expect(report.readyItems.map(\.id) == ["homebrew-downloads/\(hash)--a"])
         #expect(report.results.first { $0.id == "pip-http" }?.access == .disabled)
-        #expect(report.results.first { $0.id == "homebrew-downloads" }?["b"]?.codes == [.userKept])
+        #expect(report.results.first { $0.id == "homebrew-downloads" }?["\(hash)--b"]?.codes == [.userKept])
         #expect(report.results.first { $0.id == "npm-cacache" }?["_cacache"]?.codes == [.changedRecently])
     }
 }
@@ -110,6 +114,20 @@ import Testing
         #expect(try await fake.scanner().recheck(approved).count == 1)
     }
 
+    /// 上级目录被换掉时，路径相同也不是原来的对象
+    @Test func replacedParentChangesAncestors() throws {
+        let before = try fake.inspect(".npm/_cacache")
+        #expect(before.ancestors.count == 2)
+        let files = FileManager.default
+        try files.moveItem(atPath: fake.path(".npm"), toPath: fake.path("old"))
+        try fake.directory(".npm")
+        try files.moveItem(atPath: fake.path("old/_cacache"), toPath: fake.path(".npm/_cacache"))
+        let after = try fake.inspect(".npm/_cacache")
+        #expect(after.ancestors[0] == before.ancestors[0])
+        #expect(after.ancestors[1] != before.ancestors[1])
+        #expect(!after.hasSameContents(as: before))
+    }
+
     @Test func toolStartedAfterScanIsDetected() async throws {
         let approved = try await approve()
         let npm = RunningProcess(id: 9, path: "/opt/homebrew/bin/node", arguments: ["npm install"])
@@ -160,7 +178,7 @@ import Testing
     @Test func jsonHidesHomePathAndMarksUnmeasured() async throws {
         let fake = try FakeHome()
         try fake.file(".npm/_cacache/a")
-        try fake.file("Library/Caches/com.google.antigravity.ShipIt/x")
+        try fake.file("Library/Application Support/Cursor/CachedData/\(String(repeating: "c", count: 40))/x")
         let data = try await fake.scanner().scan().json()
         let text = String(decoding: data, as: UTF8.self)
         #expect(!text.contains(fake.home.path))
@@ -168,9 +186,9 @@ import Testing
 
         let object = try #require(try JSONSerialization.jsonObject(with: data) as? [String: Any])
         let rules = try #require(object["rules"] as? [[String: Any]])
-        let shipIt = try #require(rules.first { $0["id"] as? String == "shipit-staging" }?["items"] as? [[String: Any]])
-        #expect(shipIt[0]["state"] as? String == "kept")
-        #expect(shipIt[0]["allocatedBytes"] == nil)
+        let kept = try #require(rules.first { $0["id"] as? String == "cursor-code-cache" }?["items"] as? [[String: Any]])
+        #expect(kept[0]["state"] as? String == "kept")
+        #expect(kept[0]["allocatedBytes"] == nil)
         #expect(rules.first { $0["id"] as? String == "pip-http" }?["accessStatus"] as? String == "notFound")
     }
 
@@ -194,6 +212,63 @@ import Testing
         task.cancel()
         await #expect(throws: CancellationError.self) { try await task.value }
         #expect(clock.now - cancelled < .milliseconds(200))
+    }
+
+    /// 扫完最后一条规则才取消，也不能给出结果
+    @Test func cancellingDuringLastRuleProducesNoResult() async throws {
+        let fake = try FakeHome()
+        try fake.file(".npm/_cacache/a")
+        let rules = RuleCatalog.all.filter { $0.id == "npm-cacache" }
+        let scanner = fake.scanner()
+        let task = Task {
+            try await scanner.scan(rules: rules) { _, _ in withUnsafeCurrentTask { $0?.cancel() } }
+        }
+        await #expect(throws: CancellationError.self) { try await task.value }
+    }
+}
+
+@Suite struct ProcessSnapshotTests {
+    private static let other: Int32 = 999_999
+
+    /// 本进程读取正常，另一个进程按参数给出结果
+    private func snapshot(
+        owner: Result<UInt32, POSIXError> = .success(getuid()),
+        path: Result<String, POSIXError> = .success("/bin/x"),
+        arguments: [String]? = ["x"], exitsLater: Bool = false
+    ) -> ProcessSnapshot {
+        var asked = 0
+        return SystemProcessProvider.snapshot(of: [getpid(), Self.other], calls: ProcessCalls(
+            owner: { pid in
+                guard pid == Self.other else { return .success(.init(userID: getuid(), startedAt: Date())) }
+                asked += 1
+                if exitsLater, asked > 1 { return .failure(POSIXError(.ESRCH)) }
+                return owner.map { .init(userID: $0, startedAt: Date()) }
+            },
+            path: { $0 == Self.other ? path : .success("/self") },
+            arguments: { $0 == Self.other ? arguments : ["self"] }
+        ))
+    }
+
+    @Test func unreadableProcessMeansUnknown() {
+        #expect(snapshot().isComplete)
+        #expect(!snapshot(owner: .failure(POSIXError(.EIO))).isComplete)
+        #expect(!snapshot(path: .failure(POSIXError(.EIO))).isComplete)
+        #expect(!snapshot(arguments: nil).isComplete)
+    }
+
+    @Test func exitedAndForeignProcessesAreFine() {
+        #expect(snapshot(owner: .failure(POSIXError(.ESRCH))).isComplete)
+        #expect(snapshot(path: .failure(POSIXError(.ESRCH))).isComplete)
+        #expect(snapshot(arguments: nil, exitsLater: true).isComplete)
+        #expect(snapshot(owner: .failure(POSIXError(.EPERM)), arguments: nil).isComplete)
+        #expect(snapshot(owner: .success(getuid() + 1), arguments: nil).isComplete)
+    }
+
+    @Test func listWithoutOwnProcessIsNotTrusted() {
+        let calls = ProcessCalls.live()
+        #expect(!SystemProcessProvider.snapshot(of: nil, calls: calls).isComplete)
+        #expect(!SystemProcessProvider.snapshot(of: [1], calls: calls).isComplete)
+        #expect(SystemProcessProvider.snapshot(of: [1, getpid()], calls: calls).isComplete)
     }
 
     @Test func systemProcessListIsUsable() throws {

@@ -41,11 +41,7 @@ struct CleanView: View {
 private struct ReportList: View {
     let report: ScanReport
 
-    /// 有内容或读取出了问题的规则；不存在、为空的只在末尾汇总
-    private func results(_ action: CleanAction) -> [RuleResult] {
-        report.results.filter { $0.rule.action == action && !isEmpty($0) }
-    }
-
+    /// 不存在或为空的规则只在末尾汇总
     private func isEmpty(_ result: RuleResult) -> Bool {
         switch result.access {
         case .notFound: true
@@ -58,10 +54,12 @@ private struct ReportList: View {
         List {
             Section {
                 VStack(alignment: .leading, spacing: 4) {
-                    Text("预计可释放 \(report.reclaimableBytes.formattedSize)")
+                    Text("默认可清理 \((report.reclaimableBytes(in: .rebuildable) + report.reclaimableBytes(in: .leftovers)).formattedSize)")
                         .font(.title2.weight(.semibold))
                         .monospacedDigit()
-                    Text("偏保守的估算。清理功能在下一阶段加入，现在只能查看。")
+                    Text("另有 \(report.reclaimableBytes(in: .yourCall).formattedSize) 由你决定。数字是偏保守的估算；进废纸篓的部分，清空废纸篓后才释放。")
+                        .foregroundStyle(.secondary)
+                    Text("现在只能查看，清理功能在下一阶段加入。")
                         .foregroundStyle(.secondary)
                     if report.configProblem != nil {
                         Label("配置文件无效，已停用所有清理", systemImage: "exclamationmark.triangle.fill")
@@ -70,10 +68,16 @@ private struct ReportList: View {
                 }
                 .padding(.vertical, 4)
             }
-            section("进废纸篓（可找回）", results(.trash))
-            section("直接删除（无法撤销）", results(.delete))
-            section("只报告，不清理", results(.reportOnly))
-
+            ForEach(CleanTier.allCases, id: \.self) { tier in
+                let results = report.results.filter { $0.rule.tier == tier && !isEmpty($0) }
+                if !results.isEmpty {
+                    Section {
+                        ForEach(results) { RuleRow(result: $0) }
+                    } header: {
+                        TierHeader(tier: tier)
+                    }
+                }
+            }
             let empty = report.results.filter(isEmpty)
             if !empty.isEmpty {
                 Section("没有内容") {
@@ -83,12 +87,26 @@ private struct ReportList: View {
             }
         }
     }
+}
 
-    @ViewBuilder private func section(_ title: String, _ results: [RuleResult]) -> some View {
-        if !results.isEmpty {
-            Section(title) {
-                ForEach(results) { RuleRow(result: $0) }
-            }
+private struct TierHeader: View {
+    let tier: CleanTier
+
+    private var explanation: String {
+        switch tier {
+        case .rebuildable: "默认勾选，确认后直接删除，无法撤销"
+        case .leftovers: "默认勾选，进废纸篓，可以找回"
+        case .yourCall: "默认不勾选，看过影响再决定；进废纸篓，可以找回"
+        case .viewOnly: "不提供清理"
+        }
+    }
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline) {
+            Text("第 \(tier.rawValue) 档　\(tier.title)")
+            Text(explanation)
+                .fontWeight(.regular)
+                .foregroundStyle(.secondary)
         }
     }
 }
@@ -99,29 +117,30 @@ private struct RuleRow: View {
 
     init(result: RuleResult) {
         self.result = result
-        _isExpanded = State(initialValue: result.items.contains { $0.state == .ready })
+        _isExpanded = State(initialValue: result.rule.tier == .yourCall && result.items.contains { $0.state == .ready })
     }
 
     private var summary: String {
+        let ready = result.items.filter { $0.state == .ready }
         switch result.access {
-        case .permissionDenied: "无法读取"
-        case .disabled: "已在配置里停用"
-        case .blocked: result.reasons.map(\.message).joined(separator: "；")
-        case .notFound: "不存在"
+        case .permissionDenied: return "无法读取"
+        case .disabled: return "已在配置里停用"
+        case .notFound: return "不存在"
+        case .blocked: return result.reasons.map(\.message).joined(separator: "；")
         case .readable:
-            if result.rule.action == .reportOnly {
-                "占用 " + result.items.reduce(0) { $0 + $1.allocatedBytes }.formattedSize
-            } else if result.items.contains(where: { $0.state == .ready }) {
-                "可释放 " + result.items.filter { $0.state == .ready }.reduce(0) { $0 + $1.reclaimableBytes }.formattedSize
-            } else {
-                "没有可清理的"
+            if result.rule.tier == .viewOnly {
+                let isComplete = result.items.allSatisfy(\.isSizeComplete)
+                return (isComplete ? "占用 " : "至少占用 ") + result.items.reduce(0) { $0 + $1.allocatedBytes }.formattedSize
             }
+            // 整条规则被拦下时直接说原因，不用展开才看得到
+            if !result.reasons.isEmpty { return result.reasons.map(\.message).joined(separator: "；") }
+            return ready.isEmpty ? "没有可清理的" : "预计释放 " + ready.reduce(0) { $0 + $1.reclaimableBytes }.formattedSize
         }
     }
 
     var body: some View {
         DisclosureGroup(isExpanded: $isExpanded) {
-            ForEach(result.items) { ItemRow(item: $0) }
+            ForEach(result.items) { ItemRow(item: $0, tier: result.rule.tier) }
         } label: {
             HStack(alignment: .firstTextBaseline) {
                 VStack(alignment: .leading, spacing: 2) {
@@ -134,6 +153,7 @@ private struct RuleRow: View {
                 Text(summary)
                     .foregroundStyle(.secondary)
                     .monospacedDigit()
+                    .multilineTextAlignment(.trailing)
             }
         }
     }
@@ -141,14 +161,24 @@ private struct RuleRow: View {
 
 private struct ItemRow: View {
     let item: ScanItem
+    let tier: CleanTier
 
     private var symbol: (name: String, color: Color, label: String) {
         switch item.state {
+        case .ready where tier == .yourCall: ("questionmark.circle", .blue, "由你决定")
         case .ready: ("checkmark.circle.fill", .green, "可清理")
         case .kept: ("lock.fill", .secondary, "保留")
         case .blocked: ("minus.circle.fill", .orange, "跳过")
         case .reportOnly: ("eye", .secondary, "只显示")
         }
+    }
+
+    private var size: String {
+        guard !item.manifests.isEmpty else { return "" }
+        let allocated = (item.isSizeComplete ? "占用 " : "至少占用 ") + item.allocatedBytes.formattedSize
+        // 两个数字口径不同，显示出来有差别时都写
+        guard tier != .viewOnly, item.reclaimableBytes.formattedSize != item.allocatedBytes.formattedSize else { return allocated }
+        return allocated + "，预计释放 " + item.reclaimableBytes.formattedSize
     }
 
     var body: some View {
@@ -158,21 +188,28 @@ private struct ItemRow: View {
                 .accessibilityLabel(symbol.label)
             VStack(alignment: .leading, spacing: 2) {
                 Text(item.name)
-                    .textSelection(.enabled)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                ForEach(item.paths, id: \.self) { path in
+                    Text(path.displayPath)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                        .help(path.displayPath)
+                }
                 if !item.reasons.isEmpty {
                     Text(item.reasons.map(\.message).joined(separator: "；"))
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
             }
+            .textSelection(.enabled)
             Spacer()
-            if !item.manifests.isEmpty {
-                Text(item.allocatedBytes.formattedSize)
-                    .monospacedDigit()
-                    .foregroundStyle(.secondary)
-            }
+            Text(size)
+                .monospacedDigit()
+                .foregroundStyle(.secondary)
         }
-        .help(item.paths.map(\.displayPath).joined(separator: "\n"))
     }
 }
 
