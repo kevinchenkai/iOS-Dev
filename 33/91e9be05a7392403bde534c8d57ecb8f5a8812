@@ -1,0 +1,81 @@
+iCleaner/Tests/CleanCoreTests/TreeInspectorTests.swift
+  s_5e3184ae8f2fa5::t_3d8b1d0e69e364 42-53,86,88-89
+iCleaner/Sources/iCleaner/CleanView.swift
+  s_5e3184ae8f2fa5::t_c2c70715a5aa14 133,202-206
+  s_5e3184ae8f2fa5::t_1259b8388af634 207
+iCleaner/docs/reviews/M2-response2-claude-20270101.md
+  s_5e3184ae8f2fa5::t_24541bdc3c0573 1-46
+iCleaner/Tests/CleanCoreTests/VersionTests.swift
+  s_5e3184ae8f2fa5::t_3d8b1d0e69e364 24-40
+iCleaner/Tests/CleanCoreTests/RuleScanTests.swift
+  s_5e3184ae8f2fa5::t_3d8b1d0e69e364 14,135-159,168,195,211,222,226-261,362-364,387-399
+  s_5e3184ae8f2fa5::t_551457d5836333 400
+iCleaner/Sources/CleanCore/CleanScanner.swift
+  s_5e3184ae8f2fa5::t_3d8b1d0e69e364 140-150,155,163-164
+  s_5e3184ae8f2fa5::t_c2c70715a5aa14 112-113,126,200-202,206,209,216-218,231,235,239-247
+  s_5e3184ae8f2fa5::t_fc56bb4c1753bd 248
+iCleaner/Tests/CleanCoreTests/TierRuleTests.swift
+  s_5e3184ae8f2fa5::t_3d8b1d0e69e364 34-35,37,48-61,83,103-105,147-178,180,199-208
+  s_5e3184ae8f2fa5::t_f0e0a703b37b93 209
+iCleaner/Sources/CleanCore/DirectoryHandle.swift
+  s_5e3184ae8f2fa5::t_47d3a1c7e56701 155-157,159,161-168
+iCleaner/Sources/CleanCore/Rules.swift
+  s_5e3184ae8f2fa5::t_c2c70715a5aa14 54-55,151,156,200-201,205-206,210-211,222,292-294
+  s_5e3184ae8f2fa5::t_3d8b1d0e69e364 223
+  s_5e3184ae8f2fa5::t_99dc650d97ff08 295-296
+iCleaner/docs/cleaning-rules.md
+  s_5e3184ae8f2fa5::t_24541bdc3c0573 24-25,48,51-52,54-57,70-71,73,77
+iCleaner/Sources/CleanCore/TreeInspector.swift
+  s_5e3184ae8f2fa5::t_47d3a1c7e56701 56-60,62-67,86,94,108,164-165,168-169,179,181-182,184-189,199,204
+iCleaner/Sources/CleanCore/CandidateSelection.swift
+  s_5e3184ae8f2fa5::t_3d8b1d0e69e364 103-116,134-136,138
+  s_5e3184ae8f2fa5::t_c2c70715a5aa14 59,92-98,146-147,151,159,164,192,195,203,213,221,224,227,234-257,279,281-286,288,320,327-340,366,370-371
+  s_5e3184ae8f2fa5::t_3dc4c6a32bcca0 372
+iCleaner/scripts/check-readonly.sh
+  s_5e3184ae8f2fa5::t_3d8b1d0e69e364 12-13,15-16,19,21-24,26-42,44-47,52-56,59-60,64
+  s_5e3184ae8f2fa5::t_7f7292719068d6 17-18,20,58
+iCleaner/Sources/CleanCore/FileNode.swift
+  s_5e3184ae8f2fa5::t_47d3a1c7e56701 33,51,65-66
+  s_5e3184ae8f2fa5::t_b065ed9a3ea7ab 67
+iCleaner/Tests/CleanCoreTests/ConfigAndRecheckTests.swift
+  s_5e3184ae8f2fa5::t_3d8b1d0e69e364 140,234-241,244-245,247,249-252,256-257,259-263,267-287
+iCleaner/Tests/CleanCoreTests/FakeHome.swift
+  s_5e3184ae8f2fa5::t_3d8b1d0e69e364 38-43
+iCleaner/docs/junk-cleaner-execution-plan-claude-20270101.md
+  s_5e3184ae8f2fa5::t_24541bdc3c0573 3,108,120
+iCleaner/docs/reviews/M2-request3-20270101.md
+  s_5e3184ae8f2fa5::t_24541bdc3c0573 1-54
+iCleaner/scripts/check-sizes.sh
+  s_5e3184ae8f2fa5::t_c2c70715a5aa14 13-15
+iCleaner/docs/reviews/M2-review2-codex-20270101.md
+  s_5e3184ae8f2fa5::t_24541bdc3c0573 1-427
+iCleaner/Sources/CleanCore/Processes.swift
+  s_5e3184ae8f2fa5::t_c2c70715a5aa14 10-11,14,18,87-103,111,113-117,121-134,140-141,143-144,147,167,170-188,190,234-235
+  s_5e3184ae8f2fa5::t_047ef71c72830b 139
+iCleaner/docs/reviews/M2-response-claude-20270101.md
+  s_5e3184ae8f2fa5::t_24541bdc3c0573 21
+iCleaner/docs/reviews/M2-review2-neon-20270101.md
+  s_5e3184ae8f2fa5::t_24541bdc3c0573 1-117
+iCleaner/Sources/CleanCore/ScanReport.swift
+  s_5e3184ae8f2fa5::t_47d3a1c7e56701 28-29
+iCleaner/Sources/CleanCore/Versions.swift
+  s_5e3184ae8f2fa5::t_47d3a1c7e56701 57-73,76,78-79,96-103,114-118,135-148,156,158-159,163-164,179,185,196-204
+iCleaner/Sources/CleanCore/RuleConfig.swift
+  s_5e3184ae8f2fa5::t_47d3a1c7e56701 61-68
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.4.2",
+  "base_commit_sha": "3391e9be05a7392403bde534c8d57ecb8f5a8812",
+  "prompts": {},
+  "sessions": {
+    "s_5e3184ae8f2fa5": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "bb58a765-e7e1-47e9-bdd8-ac01b3b72a40",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Kevin <1811635+kevinchenkai@users.noreply.github.com>"
+    }
+  }
+}
