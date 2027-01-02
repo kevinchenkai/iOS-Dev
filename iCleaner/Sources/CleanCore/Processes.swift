@@ -32,10 +32,13 @@ public struct ProcessSnapshot: Sendable {
     public let processes: [RunningProcess]
     /// 为 false 时有进程读不出来，只能按“占用未知”处理
     public let isComplete: Bool
+    /// 读不出来的是哪些，例如“Cursor.app 的 chrome_crashpad_handler（进程 123）”。只用来显示，可能为空
+    let unreadable: [String]
 
-    public init(processes: [RunningProcess], isComplete: Bool) {
+    public init(processes: [RunningProcess], isComplete: Bool, unreadable: [String] = []) {
         self.processes = processes
         self.isComplete = isComplete
+        self.unreadable = unreadable
     }
 }
 
@@ -68,20 +71,24 @@ public struct SystemProcessProvider: ProcessProvider {
     }
 
     static func snapshot(of pids: [Int32]?, calls: ProcessCalls) -> ProcessSnapshot {
-        var isComplete = true
-        var processes: [RunningProcess] = []
+        var processes: [RunningProcess] = [], unreadable: [String] = []
         for pid in pids ?? [] {
             switch read(pid, calls) {
             case .process(let process): processes.append(process)
             case .exited: continue
-            case .unreadable: isComplete = false
+            case .unreadable: unreadable.append(label(pid, calls))
             }
         }
         // 连自己都读不全，说明结果不可信
-        guard processes.contains(where: { $0.id == getpid() && !$0.arguments.isEmpty }) else {
-            return ProcessSnapshot(processes: processes, isComplete: false)
-        }
-        return ProcessSnapshot(processes: processes, isComplete: isComplete)
+        let isReliable = processes.contains { $0.id == getpid() && !$0.arguments.isEmpty }
+        return ProcessSnapshot(processes: processes, isComplete: isReliable && unreadable.isEmpty, unreadable: unreadable)
+    }
+
+    /// 让用户认得出是谁。只用启动时的程序路径，不用参数
+    private static func label(_ pid: Int32, _ calls: ProcessCalls) -> String {
+        guard let path = try? calls.launchPath(pid).get(), case let parts = pathComponents(path), let name = parts.last else { return "进程 \(pid)" }
+        let app = parts.dropLast().first { normalizedName($0).hasSuffix(".app") }
+        return (app.map { $0 + " 的 " } ?? "") + "\(name)（进程 \(pid)）"
     }
 
     private enum Outcome {
@@ -125,6 +132,8 @@ struct ProcessCalls {
     var arguments: Reading<[String]>
     var workingDirectory: Reading<String>
     var startedAt: Reading<Date>
+    /// 启动时的程序路径。应用更新后，旧进程的程序文件没了，`path` 读不出来，它还在
+    var launchPath: Reading<String>
 
     static func live() -> ProcessCalls {
         let reader = ArgumentReader()
@@ -140,7 +149,8 @@ struct ProcessCalls {
             },
             startedAt: { pid in
                 info(pid, PROC_PIDTBSDINFO, proc_bsdinfo()).map { Date(timeIntervalSince1970: Double($0.pbi_start_tvsec)) }
-            }
+            },
+            launchPath: reader.launchPath
         )
     }
 
@@ -174,13 +184,24 @@ struct ProcessCalls {
             buffer = [UInt8](repeating: 0, count: max(Int(size), 1 << 20))
         }
 
-        func read(_ pid: Int32) -> Result<[String], POSIXError> {
+        func read(_ pid: Int32) -> Result<[String], POSIXError> { block(pid, ProcessCalls.arguments) }
+
+        func launchPath(_ pid: Int32) -> Result<String, POSIXError> { block(pid, ProcessCalls.launchPath) }
+
+        private func block<Value>(_ pid: Int32, _ parse: (ArraySlice<UInt8>) -> Value?) -> Result<Value, POSIXError> {
             var mib = [CTL_KERN, KERN_PROCARGS2, pid]
             var length = buffer.count
             errno = 0
             guard sysctl(&mib, 3, &buffer, &length, nil, 0) == 0 else { return .failure(lastError()) }
-            return ProcessCalls.arguments(in: buffer.prefix(length)).map(Result.success) ?? .failure(POSIXError(.EIO))
+            return parse(buffer.prefix(length)).map(Result.success) ?? .failure(POSIXError(.EIO))
         }
+    }
+
+    /// 参数前面的那一段，布局见 `arguments(in:)`
+    static func launchPath(in bytes: ArraySlice<UInt8>) -> String? {
+        let rest = bytes.dropFirst(4)
+        guard let end = rest.firstIndex(of: 0), end > rest.startIndex else { return nil }
+        return String(decoding: rest[..<end], as: UTF8.self)
     }
 
     /// 布局：参数个数、可执行文件路径、补零、各参数，后面是环境变量。

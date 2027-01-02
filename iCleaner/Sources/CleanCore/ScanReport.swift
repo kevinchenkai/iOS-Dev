@@ -55,6 +55,8 @@ public struct ScanReport: Sendable {
     public let startedAt: Date
     public let duration: Duration
     public let configProblem: RuleConfig.Invalid?
+    /// 不为 nil 时查不全谁在用，全部跳过；里面是读不出来的进程，可能为空
+    let unreadableProcesses: [String]?
     /// 这次扫描用的配置
     let config: RuleConfig
     public let results: [RuleResult]
@@ -63,6 +65,15 @@ public struct ScanReport: Sendable {
     public var keepPaths: [RelativePath] { config.keepPaths }
 
     public var readyItems: [ScanItem] { results.flatMap(\.items).filter { $0.state == .ready } }
+
+    /// 查不全谁在用时，说明是哪个进程、怎么处理
+    public var usageProblem: String? {
+        unreadableProcesses.map { names in
+            names.isEmpty
+                ? "读不全正在运行的程序，为了安全全部跳过。请稍后重新扫描，还不行就重启电脑。"
+                : "读不出这些程序在用什么，为了安全全部跳过：\(names.joined(separator: "、"))。多半是应用更新后留下的旧进程：退出这个应用，或在“活动监视器”里退出这个进程，再重新扫描。"
+        }
+    }
 
     /// 某一档里可处理项的预计释放量。各档分开算：进废纸篓的要清空后才释放，第 3 档要用户勾选才算数。
     public func reclaimableBytes(in tier: CleanTier) -> Int64 {

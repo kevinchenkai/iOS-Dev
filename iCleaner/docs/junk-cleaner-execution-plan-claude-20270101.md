@@ -1,6 +1,6 @@
 # iCleaner 执行方案
 
-日期：2027-01-01　产出：Claude　状态：**第 4 版**；M1 已完成，M2 第七轮评审意见已修复，M3 代码已在假数据上跑通，五轮评审意见已处理；真实验收先只开放 cursor-agent 旧版本这一条规则，移入废纸篓
+日期：2027-01-01　产出：Claude　状态：**第 4 版**；M1 已完成，M2 第七轮评审意见已修复，M3 代码已在假数据上跑通，五轮评审意见已处理；真实验收先只开放 cursor-agent 旧版本这一条规则，单项移入废纸篓和放回已由用户验收通过
 
 参考：[macOS_26_Junk_Cleaner_Dev_Handbook.html](./macOS_26_Junk_Cleaner_Dev_Handbook.html)（Gemini 给的建议）。评审意见与回应见 [reviews/](./reviews/)。
 

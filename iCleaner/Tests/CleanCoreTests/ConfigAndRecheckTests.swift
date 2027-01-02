@@ -248,7 +248,8 @@ import Testing
     private func snapshot(exitsLater: Bool = false, _ change: (inout ProcessCalls) -> Void = { _ in }) -> ProcessSnapshot {
         var faulty = ProcessCalls(
             userID: { _ in .success(getuid()) }, path: { _ in .success("/bin/x") }, arguments: { _ in .success(["x"]) },
-            workingDirectory: { _ in .success("/") }, startedAt: { _ in .success(Date()) }
+            workingDirectory: { _ in .success("/") }, startedAt: { _ in .success(Date()) },
+            launchPath: { _ in .success("/Applications/Old.app/Contents/Helpers/helper") }
         )
         let good = faulty
         change(&faulty)
@@ -263,7 +264,8 @@ import Testing
             path: { $0 == Self.other ? bad.path($0) : good.path($0) },
             arguments: { $0 == Self.other ? bad.arguments($0) : good.arguments($0) },
             workingDirectory: { $0 == Self.other ? bad.workingDirectory($0) : good.workingDirectory($0) },
-            startedAt: { $0 == Self.other ? bad.startedAt($0) : good.startedAt($0) }
+            startedAt: { $0 == Self.other ? bad.startedAt($0) : good.startedAt($0) },
+            launchPath: { $0 == Self.other ? bad.launchPath($0) : good.launchPath($0) }
         ))
     }
 
@@ -275,6 +277,23 @@ import Testing
         #expect(!snapshot { $0.arguments = { _ in .failure(error) } }.isComplete)
         #expect(!snapshot { $0.workingDirectory = { _ in .failure(error) } }.isComplete)
         #expect(!snapshot { $0.startedAt = { _ in .failure(error) } }.isComplete)
+    }
+
+    /// 应用更新后，旧进程的程序文件没了：要说清是哪个应用的哪个进程，而且不带参数
+    @Test func unreadableProcessIsNamed() async throws {
+        let missing = POSIXError(.ENOENT)
+        let named = snapshot { $0.path = { _ in .failure(missing) }; $0.arguments = { _ in .success(["helper", "--token=secret"]) } }
+        #expect(!named.isComplete && named.unreadable == ["Old.app 的 helper（进程 999999）"])
+        #expect(snapshot { $0.path = { _ in .failure(missing) }; $0.launchPath = $0.path }.unreadable == ["进程 999999"])
+        #expect(snapshot().unreadable.isEmpty)
+
+        let fake = try FakeHome()
+        var environment = fake.environment()
+        environment.processes = FakeProcesses(result: named)
+        #expect(try await CleanScanner(environment: environment).scan().usageProblem?.contains("Old.app 的 helper（进程 999999）") == true)
+        #expect(try await fake.scanner().scan().usageProblem == nil)
+        environment.processes = FakeProcesses(result: ProcessSnapshot(processes: [], isComplete: false))
+        #expect(try await CleanScanner(environment: environment).scan().usageProblem?.hasPrefix("读不全") == true)
     }
 
     /// 接口说成功，但没给出能用的目录
@@ -306,8 +325,9 @@ import Testing
         #expect(ProcessCalls.arguments(in: [1, 0]) == nil)
     }
 
-    @Test func listWithoutOwnProcessIsNotTrusted() {
+    @Test func listWithoutOwnProcessIsNotTrusted() throws {
         let calls = ProcessCalls.live()
+        #expect(try calls.launchPath(getpid()).get().hasPrefix("/"))
         #expect(!SystemProcessProvider.snapshot(of: nil, calls: calls).isComplete)
         #expect(!SystemProcessProvider.snapshot(of: [1], calls: calls).isComplete)
         #expect(SystemProcessProvider.snapshot(of: [1, getpid()], calls: calls).isComplete)

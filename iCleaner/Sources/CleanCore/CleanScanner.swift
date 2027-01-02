@@ -74,7 +74,8 @@ public struct CleanScanner: Sendable {
         try Task.checkCancellation()
         return ScanReport(
             startedAt: pass.now, duration: clock.now - start,
-            configProblem: pass.configProblem, config: pass.config, results: results
+            configProblem: pass.configProblem, unreadableProcesses: pass.snapshot.isComplete ? nil : pass.snapshot.unreadable,
+            config: pass.config, results: results
         )
     }
 

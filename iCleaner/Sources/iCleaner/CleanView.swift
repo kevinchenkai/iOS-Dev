@@ -112,6 +112,11 @@ private struct ReportList: View {
                         Label("配置文件无效，已停用所有清理", systemImage: "exclamationmark.triangle.fill")
                             .foregroundStyle(.orange)
                     }
+                    if let problem = report.usageProblem {
+                        Label(problem, systemImage: "exclamationmark.triangle.fill")
+                            .foregroundStyle(.orange)
+                            .textSelection(.enabled)
+                    }
                 }
                 .padding(.vertical, 4)
             }

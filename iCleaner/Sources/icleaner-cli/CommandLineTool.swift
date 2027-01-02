@@ -91,6 +91,7 @@ struct CommandLineTool {
             lines.append("第 \(tier.rawValue) 档可清理，预计释放 \(format(report.reclaimableBytes(in: tier)))\(tier.action == .trash ? "（清空废纸篓后）" : "")")
         }
         if let problem = report.configProblem { lines.append("配置文件无效：\(problem)") }
+        if let problem = report.usageProblem { lines.append(problem) }
         return lines.joined(separator: "\n")
     }
 
