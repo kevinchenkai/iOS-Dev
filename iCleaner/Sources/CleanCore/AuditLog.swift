@@ -186,15 +186,11 @@ public struct CleanHistory: Sendable {
     /// 读不懂，或者前后矛盾的日志文件。里面写的位置一概不去看
     public let damaged: [String]
 
-    public static let empty = CleanHistory(batches: [], damaged: [])
+    /// 下一批的批次号。有日志读不出来时，不知道已经用到几号，为 nil，这时不能开始新的一批
+    let nextSequence: Int?
 
+    public static let empty = CleanHistory(batches: [], damaged: [], nextSequence: 1)
     private static let sequences = 1..<1_000_000_000
-
-    /// 下一批的批次号。读不懂的日志也各占一个，免得它们之后又读得出来时撞号。用完了返回 nil
-    var nextSequence: Int? {
-        let next = (batches.map(\.sequence).max() ?? 0) + damaged.count + 1
-        return Self.sequences.contains(next) ? next : nil
-    }
 
     /// 过期后可以清掉的日志。废纸篓里还有它移过去的东西时不能清，没有它就找不到原来的位置；
     /// 对应的放回记录也一起留着。损坏的不在这里面，留给用户看
@@ -208,10 +204,14 @@ public struct CleanHistory: Sendable {
     public static func load(from home: HomeDirectory) throws -> CleanHistory {
         let folder: AppFolder
         do { folder = try AppFolder(existingIn: home) } catch FileSystemError.notFound { return .empty }
-        var batches: [Batch] = [], damaged: [String] = []
+        var batches: [Batch] = [], damaged: [String] = [], isAllReadable = true
         for log in try folder.logs() {
-            if let batch = (try? log.read()).flatMap({ batch(log.name, $0) }) { batches.append(batch) } else { damaged.append(log.name) }
+            let data = try? log.read()
+            if data == nil { isAllReadable = false }
+            if let batch = data.flatMap({ batch(log.name, $0) }) { batches.append(batch) } else { damaged.append(log.name) }
         }
+        // 下面判为损坏的也用过号，所以先算
+        let next = (batches.map(\.sequence).max() ?? 0) + 1
 
         // 批次号重复就说不清先后，都不认
         let repeated = Dictionary(grouping: batches, by: \.sequence).filter { $0.value.count > 1 }
@@ -233,10 +233,11 @@ public struct CleanHistory: Sendable {
 
         // 只有清理记录能放回；放回的记录用来判断那次清理后来怎么样了
         var restored: Set<String> = [], attempted: Set<String> = []
-        // 同一个东西可能被清理过几次，最后那次负责。那时它一定在原处，否则不会再被清理
-        var owners: [FileID: Entry.ID] = [:]
+        // 同一个东西可能被清理过几次，最后那次负责。那时它一定在原处，否则不会再被清理。
+        // 在废纸篓里叫不同名称的各算各的：同一个文件可以有几个名称（硬链接）
+        var owners: [FileID: [String: Entry.ID]] = [:]
         for batch in batches.sorted(by: { $0.sequence < $1.sequence }) where batch.kind == .clean {
-            for entry in batch.entries { for move in entry.moves { owners[move.id] = entry.id } }
+            for entry in batch.entries { for move in entry.moves { owners[move.id, default: [:]][move.trashName] = entry.id } }
         }
         for batch in batches where batch.kind == .restore {
             for entry in batch.entries {
@@ -255,7 +256,7 @@ public struct CleanHistory: Sendable {
                     entry.hasLeftovers = places.contains { $0 == .trash || $0 == .unknown }
                     entry.wasRestored = restored.contains(entry.id)
                     // 当时放回过不代表现在还在原处，所以只看现状
-                    entry.recovery = if found.contains(where: { $0.1 != .original && owners[$0.0.id] != entry.id }) { .superseded }
+                    entry.recovery = if found.contains(where: { $0.1 != .original && owners[$0.0.id]?[$0.0.trashName] != entry.id }) { .superseded }
                         else if places.contains(.unknown) { .unknown }
                         else if places.contains(.gone) { .lost }
                         else if places.contains(.trash) { .possible }
@@ -269,7 +270,7 @@ public struct CleanHistory: Sendable {
                 batches[batch].entries[index] = entry
             }
         }
-        return CleanHistory(batches: batches, damaged: damaged)
+        return CleanHistory(batches: batches, damaged: damaged, nextSequence: isAllReadable && sequences.contains(next) ? next : nil)
     }
 
     private static func summary(_ places: [Whereabouts]) -> String {

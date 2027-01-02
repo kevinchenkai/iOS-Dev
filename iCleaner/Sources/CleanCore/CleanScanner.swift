@@ -110,11 +110,12 @@ public struct CleanScanner: Sendable {
         return (problems, report.config)
     }
 
-    /// 动手前一刻的快速复查：重新读取进程和启动入口，不遍历内容。返回不能动手的原因。
-    /// 整棵核对要花时间，这期间可能有人启动了程序，或者切换了版本
-    func lastMomentProblem(with item: ScanItem) -> BlockReason? {
+    /// 动手前一刻的快速复查：重新读取进程和启动入口，再让规则重新选一遍，不遍历内容。返回不能动手的原因。
+    /// 整棵核对要花时间，这期间可能有人启动了程序、切换了版本，或者开始更新
+    func lastMomentProblem(with item: ScanItem) throws -> BlockReason? {
         guard let rule = RuleCatalog.all.first(where: { $0.id == item.ruleID }) else { return BlockReason(.changedSinceScan) }
-        return Pass(environment: environment).useProblem(rule, item.paths)
+        let pass = Pass(environment: environment)
+        return try pass.useProblem(rule, item.paths) ?? pass.selectionProblem(rule, item.name)
     }
 }
 
@@ -152,8 +153,6 @@ private struct Pass {
         // 可执行规则的根目录不能与禁区或保留名单重叠
         if rule.tier != .viewOnly, let denial = PathPolicy().denial(for: rule.root) { return result(.blocked, [denial]) }
 
-        let idleHours = config.minIdleHours[rule.id] ?? rule.minIdleHours
-        let idleSince = now.addingTimeInterval(-Double(idleHours) * 3600)
         let root: DirectoryHandle
         do {
             root = try home.handle.openDescendant(rule.root.components)
@@ -167,15 +166,7 @@ private struct Pass {
 
         let selection: Selection
         do {
-            selection = try CandidateSelector(
-                rule: rule,
-                root: root,
-                home: home,
-                launchers: launchers,
-                gradleProjects: gradleProjects.value,
-                keepLatest: config.keepLatest[rule.id] ?? rule.keepLatest,
-                idleSince: idleSince
-            ).select()
+            selection = try select(rule, root)
         } catch FileSystemError.notFound {
             // 根目录还在，是里面的东西在列出之后消失了
             return result(.blocked, [BlockReason(.changedSinceScan)])
@@ -186,9 +177,38 @@ private struct Pass {
         let reasons = rule.tier == .viewOnly ? [] : selection.ruleReasons + ruleProblems(rule)
         let items = try selection.candidates.filter { only?.contains(ScanItem.id(rule: rule.id, name: $0.name)) != false }.map {
             try Task.checkCancellation()
-            return try evaluate($0, rule: rule, ruleReasons: reasons, idleSince: idleSince)
+            return try evaluate($0, rule: rule, ruleReasons: reasons, idleSince: idleSince(rule))
         }
         return result(.readable, reasons, items)
+    }
+
+    private func idleSince(_ rule: CleanRule) -> Date {
+        now.addingTimeInterval(-Double(config.minIdleHours[rule.id] ?? rule.minIdleHours) * 3600)
+    }
+
+    private func select(_ rule: CleanRule, _ root: DirectoryHandle) throws -> Selection {
+        try CandidateSelector(
+            rule: rule,
+            root: root,
+            home: home,
+            launchers: launchers,
+            gradleProjects: gradleProjects.value,
+            keepLatest: config.keepLatest[rule.id] ?? rule.keepLatest,
+            idleSince: idleSince(rule)
+        ).select()
+    }
+
+    /// 规则现在还会不会选它。一组里前面的已经移走时，规则列不出这一项，这里不算问题，内容另有核对。
+    /// Gradle 不查：要扫描整个 `~/Work`，反而把核对和动手隔得更开
+    func selectionProblem(_ rule: CleanRule, _ name: String) throws -> BlockReason? {
+        if case .gradleUnused = rule.selector { return nil }
+        if case .gradleInUse = rule.selector { return nil }
+        let selection = try select(rule, home.handle.openDescendant(rule.root.components))
+        if let reason = selection.ruleReasons.first { return reason }
+        return switch selection.candidates.first(where: { $0.name == name })?.verdict {
+        case .kept(let reason), .blocked(let reason): reason
+        case .candidate, nil: nil
+        }
     }
 
     private func ruleProblems(_ rule: CleanRule) -> [BlockReason] {

@@ -191,10 +191,12 @@ public struct CleanExecutor: Sendable {
     }
 
     /// 核对内容要花时间，这期间可能有人启动了程序、切换了版本，手动编辑配置又不会等锁，
-    /// 所以每次动手前一刻都要再问一次
-    private func lastCheck(_ item: ScanItem, _ config: RuleConfig) throws {
-        if let problem = CleanScanner(environment: environment).lastMomentProblem(with: item) { throw Refusal(problem.message) }
+    /// 所以每次动手前一刻都要再问一次。位置放在最后确认，前面几步也要花时间
+    private func lastCheck(_ item: ScanItem, _ target: Target, _ config: RuleConfig) throws {
+        if let problem = try CleanScanner(environment: environment).lastMomentProblem(with: item) { throw Refusal(problem.message) }
         try checkConfig(config)
+        try confirmParent(target)
+        guard try target.parent.metadata(target.name) == target.node else { throw FileSystemError.changed(target.parent.path) }
     }
 
     /// 停用规则、延长静置时间、多留几个版本，都可能让这一项不该再清，所以有任何变化都不动
@@ -218,10 +220,9 @@ public struct CleanExecutor: Sendable {
         return current
     }
 
-    /// 动手前一刻再确认：路径上还是那些目录，名称下还是那个对象
-    private func confirm(_ target: Target) throws {
-        guard try openParent(of: target.manifest).node.id == target.parent.node.id,
-              try target.parent.metadata(target.name) == target.node else { throw FileSystemError.changed(target.parent.path) }
+    /// 路径上还是那些目录。光有句柄不够：上级目录被挪到别处之后，句柄仍然能用
+    private func confirmParent(_ target: Target) throws {
+        guard try openParent(of: target.manifest).node.id == target.parent.node.id else { throw FileSystemError.changed(target.parent.path) }
     }
 
     // MARK: 进废纸篓
@@ -261,9 +262,10 @@ public struct CleanExecutor: Sendable {
                 move: move, node: target.node, path: target.manifest.target, source: EntryPlace(target.parent, target.name), destination: destination,
                 // 移前一个的时候，这一个里面可能又变了，所以轮到谁就把谁整棵再核对一遍
                 confirm: { _ = try prepare(target.manifest, config) },
-                isAllowed: { try lastCheck(item, config) },
-                // 核对和移动之间还有极短的空隙，移过去之后里面也必须还是清单上的那些
+                isAllowed: { try lastCheck(item, target, config) },
+                // 核对和移动之间还有极短的空隙，移过去之后，原来的位置和里面的内容都要再核对
                 verify: {
+                    try confirmParent(target)
                     guard target.node.kind == .directory else { return }
                     guard try inspector(config).contents(of: destination.openDirectory(), movedFrom: target.manifest.target) == Array(target.manifest.entries.dropFirst()) else {
                         throw FileSystemError.changed(target.parent.path)
@@ -332,8 +334,7 @@ public struct CleanExecutor: Sendable {
         do {
             for target in targets {
                 var deletion = Deletion(target, onStep: onStep)
-                try lastCheck(item, config)
-                try confirm(target)
+                try lastCheck(item, target, config)
                 defer {
                     removed += deletion.removed
                     hasChanged = hasChanged || deletion.hasChanged
@@ -510,6 +511,8 @@ public struct CleanExecutor: Sendable {
             // 新日志能用了才清旧的。清不掉不影响清理
             try? folder.discardOldLogs(history.expendable, now: now)
         } catch let error as StartError {
+            throw error
+        } catch let error as CancellationError {
             throw error
         } catch {
             throw StartError.logUnavailable

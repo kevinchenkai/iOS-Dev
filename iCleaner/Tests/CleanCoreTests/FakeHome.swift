@@ -102,8 +102,15 @@ struct FakeProcesses: ProcessProvider {
 final class ChangingProcesses: ProcessProvider, @unchecked Sendable {
     private let lock = NSLock()
     private var processes: [RunningProcess] = []
+    private var action: (() -> Void)?
     func set(_ processes: [RunningProcess]) { lock.withLock { self.processes = processes } }
-    func snapshot() -> ProcessSnapshot { ProcessSnapshot(processes: lock.withLock { processes }, isComplete: true) }
+    /// 下一次读取进程时先做这件事，只做一次
+    func onNextSnapshot(_ action: @escaping () -> Void) { lock.withLock { self.action = action } }
+    func snapshot() -> ProcessSnapshot {
+        let (processes, action) = lock.withLock { defer { self.action = nil }; return (self.processes, self.action) }
+        action?()
+        return ProcessSnapshot(processes: processes, isComplete: true)
+    }
 }
 
 extension CleanScanner {

@@ -333,7 +333,8 @@ import Testing
             }
         }.run(items, mode: .real)
         #expect(report.items.map(\.outcome) == [.failed])
-        #expect(report.items[0].message?.hasSuffix("已恢复原状") == true)
+        // 启动文件没了，规则就不再选它：还没移第一个就停下，不用退回
+        #expect(report.items[0].message?.hasSuffix("已恢复原状") == (isLastMoment || change != "remove"))
         #expect(try trashNames().isEmpty)
         #expect(exists("\(Self.versions)/2.1.1") && exists(folder))
         #expect(exists(folder + "/new") == (change == "add"))
@@ -505,6 +506,78 @@ import Testing
         #expect(report.items.map(\.outcome) == [.failed])
         #expect(exists(".npm/_cacache/a/b") && exists("\(Self.versions)/2.1.1") && exists("\(Self.versions)/bundles/2.1.1@abc/bin/claude"))
         #expect(try trashNames().isEmpty)
+    }
+
+    /// 上级目录被挪到“文稿”里，原处换成新的：手里的句柄仍然能用，但位置已经不对，不能动里面的东西。
+    /// 发生在最后复查期间要停下，发生在移动之后要退回到它现在所在的目录
+    @Test(arguments: [false, true]) func movedParentIsNotTouched(_ isAfterMove: Bool) async throws {
+        let parent = "Library/Caches/com.microsoft.VSCode.ShipIt"
+        try fake.file("\(parent)/update.abc/x")
+        try fake.directory("Documents")
+        let items = try await ready("shipit-vscode")
+        #expect(items.count == 1)
+        let processes = ChangingProcesses(), fake = fake, moved = Events()
+        var environment = fake.environment()
+        environment.processes = processes
+        @Sendable func moveParent() {
+            do {
+                try FileManager.default.moveItem(atPath: fake.path(parent), toPath: fake.path("Documents/saved"))
+                try fake.directory(parent)
+            } catch { Issue.record(error) }
+        }
+        var executor = CleanExecutor(environment: environment)
+        executor.onStep = { step in
+            switch step {
+            case .moving where !isAfterMove: processes.onNextSnapshot(moveParent)
+            case .moved:
+                moved.add("moved")
+                if isAfterMove { moveParent() }
+            default: break
+            }
+        }
+        #expect(try await executor.run(items, mode: .real).items.map(\.outcome) == [.failed])
+        // 能提前发现的就不该先移走再退回
+        #expect(moved.all.isEmpty == !isAfterMove)
+        #expect(exists("Documents/saved/update.abc/x") && !exists("\(parent)/update.abc"))
+        #expect(try trashNames().isEmpty)
+    }
+
+    /// 核对期间退回了旧版本：入口没有指向要清理的那个，但它变成“比当前版本新”，应该保留
+    @Test func downgradeDuringTheCheckStopsTheItem() async throws {
+        try claudeVersions()
+        try fake.program("\(Self.versions)/bundles/2.1.4@abc/bin/claude")
+        try fake.link("\(Self.versions)/2.1.4", to: "bundles/2.1.4@abc/bin/claude")
+        try FileManager.default.removeItem(atPath: fake.path(".local/bin/claude"))
+        try fake.link(".local/bin/claude", to: fake.path("\(Self.versions)/2.1.4"))
+        let items = try await ready("claude-cli-versions").filter { $0.name == "2.1.2" }
+        #expect(items.count == 1)
+        let fake = fake
+        let report = try await executor { step in
+            guard case .ready = step else { return }
+            do { try Self.switchLauncher(fake) } catch { Issue.record(error) }
+        }.run(items, mode: .real)
+        #expect(report.items.map(\.outcome) == [.failed] && report.items[0].message == BlockReason(.newerThanCurrent).message)
+        #expect(exists("\(Self.versions)/2.1.2") && exists("\(Self.versions)/bundles/2.1.2@abc/bin/claude"))
+        #expect(try trashNames().isEmpty)
+    }
+
+    /// 核对期间 Cursor 开始安装新版本：整条规则都要停
+    @Test func installDuringTheCheckStopsTheItem() async throws {
+        let root = ".local/share/cursor-agent"
+        for version in ["2026.10.01-aaa", "2026.10.16-bbb"] { try fake.program("\(root)/versions/\(version)/cursor-agent") }
+        try fake.link(".local/bin/cursor-agent", to: fake.path("\(root)/versions/2026.10.16-bbb/cursor-agent"))
+        let items = try await ready("cursor-agent-versions")
+        #expect(items.map(\.name) == ["2026.10.01-aaa"])
+        let fake = fake
+        let report = try await executor { step in
+            guard case .ready = step else { return }
+            do {
+                try fake.file("\(root)/.install.lock", bytes: 0)
+                try FileManager.default.setAttributes([.modificationDate: Date().addingTimeInterval(48 * 3600)], ofItemAtPath: fake.path("\(root)/.install.lock"))
+            } catch { Issue.record(error) }
+        }.run(items, mode: .real)
+        #expect(report.items.map(\.outcome) == [.failed] && report.items[0].message == BlockReason(.updateInProgress).message)
+        #expect(exists("\(root)/versions/2026.10.01-aaa/cursor-agent"))
     }
 
     private final class Events: @unchecked Sendable {
@@ -921,28 +994,72 @@ import Testing
         #expect(history.damaged == [restoreLog] && history.entry(second.id)?.wasRestored == false)
     }
 
-    /// 有日志一时读不出来，新的一批不能和它撞号，否则两份都会作废
-    @Test func unreadableLogStillTakesItsNumber() async throws {
-        let entry = try await trashed()
+    /// 有日志一时读不出来，就不知道用到了几号。这时不开始，免得撞号之后两份都作废。
+    /// 更早的日志过期清掉之后，光数剩下几份是猜不出来的
+    @Test func unreadableLogStopsNewBatches() async throws {
+        try await cleanSomethingElse(onDay: 3)
+        let environment = fake.environment(hoursLater: 24 * 100)
+        let items = try await CleanScanner(environment: environment).scan("shipit-vscode").items
+        #expect(try await CleanExecutor(environment: environment).run(items, mode: .real).items.map(\.outcome) == [.trashed])
+        let entry = try latestCleaning()
+        #expect(try logNames() == [entry.batch])
+
         let path = fake.path(Self.logs + "/" + entry.batch)
         chmod(path, 0)
-        try await cleanSomethingElse(onDay: 3)
-        #expect(try CleanHistory.load(from: fake.home).damaged == [entry.batch])
+        try fake.file("Library/Caches/pip/http/x")
+        let others = try await CleanScanner(environment: environment).scan("pip-http").items
+        await #expect(throws: CleanExecutor.StartError.logUnavailable) { try await CleanExecutor(environment: environment).run(others, mode: .real) }
+        #expect(exists("Library/Caches/pip/http/x"))
+        #expect(try logNames() == [entry.batch])
         chmod(path, 0o600)
-        let history = try CleanHistory.load(from: fake.home)
-        #expect(history.damaged.isEmpty && history.entry(entry.id)?.recovery == .possible)
+        #expect(try await executor.restore(entry).items[0].outcome == .restored)
+    }
+
+    /// 两个更新包互为硬链接，分两次清理：是两个名称，各自都要能放回
+    @Test func hardLinkedNamesAreRestoredSeparately() async throws {
+        let root = "Library/Caches/com.google.GeminiMacOS/Updates"
+        try fake.file("\(root)/A.zip")
+        try FileManager.default.linkItem(atPath: fake.path("\(root)/A.zip"), toPath: fake.path("\(root)/B.zip"))
+        var entries: [CleanHistory.Entry] = []
+        for name in ["A.zip", "B.zip"] {
+            let items = try await fake.scanner().scan("gemini-update").items.filter { $0.name == name }
+            #expect(try await executor.run(items, mode: .real).items.map(\.outcome) == [.trashed])
+            entries.append(try latestCleaning())
+        }
+        #expect(entries[0].moves[0].id == entries[1].moves[0].id)
+        for entry in entries { #expect(try await executor.restore(entry).items[0].outcome == .restored) }
+        #expect(exists("\(root)/A.zip") && exists("\(root)/B.zip"))
+    }
+
+    /// 还没开始就取消了：不能说成“清理记录写不进去”
+    @Test func cancellingWhileReadingHistoryIsNotAnError() async throws {
+        let items = try await fake.scanner().scan("shipit-vscode").items
+        // 条目很多时，列目录会中途检查取消
+        for index in 0..<1100 { try fake.file("\(Self.logs)/x\(index)", bytes: 0) }
+        let running = Task { [executor] in
+            while !Task.isCancelled { await Task.yield() }
+            return try await executor.run(items, mode: .real)
+        }
+        running.cancel()
+        await #expect(throws: CancellationError.self) { try await running.value }
+        #expect(exists("\(Self.root)/update.abc/x"))
     }
 
     /// 批次号重复时说不清先后：都不认，也都不清
     @Test func repeatedSequenceIsDamaged() async throws {
         let entry = try await trashed()
         #expect(try await executor.restore(entry).items[0].outcome == .restored)
+        let restoreLog = try #require(try CleanHistory.load(from: fake.home).batches.first { $0.kind == .restore }?.id)
         let second = try await trashed()
         let path = Self.logs + "/" + second.batch
         let text = try String(contentsOfFile: fake.path(path), encoding: .utf8)
         #expect(text.contains(#""sequence":3"#))
-        try fake.text(path, text.replacing(#""sequence":3"#, with: #""sequence":1"#))
-        #expect(try Set(CleanHistory.load(from: fake.home).damaged).isSuperset(of: [entry.batch, second.batch]))
+        try fake.text(path, text.replacing(#""sequence":3"#, with: #""sequence":2"#))
+        #expect(try Set(CleanHistory.load(from: fake.home).damaged).isSuperset(of: [restoreLog, second.batch]))
+        // 作废的号也不能再用，否则新的一批跟着作废
+        try fake.file("Library/Caches/com.microsoft.VSCode.ShipIt/update.new/x")
+        let third = try await trashed()
+        #expect(third.item.name == "update.new" && third.canRestore)
     }
 
     /// 移过去之后核对时，有读不到的就是核对失败；指向自己内部的绝对链接不算

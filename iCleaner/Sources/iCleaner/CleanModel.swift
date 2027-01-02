@@ -128,7 +128,8 @@ final class CleanModel {
         switch error {
         case CleanExecutor.StartError.notReleased: "真实清理还没有开放，没有处理任何内容。"
         case CleanExecutor.StartError.alreadyRunning: "另一批清理正在进行，没有处理任何内容。"
-        case CleanExecutor.StartError.logUnavailable: "清理记录写不进去，没有处理任何内容。"
+        case CleanExecutor.StartError.logUnavailable: "清理记录读不出来或写不进去，没有处理任何内容。"
+        case is CancellationError: "已停止，没有处理任何内容。"
         default: "出错了，没有处理任何内容。"
         }
     }
