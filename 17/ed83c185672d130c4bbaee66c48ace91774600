@@ -1,0 +1,37 @@
+iCleaner/docs/reviews/M3-review6-codex-20270101.md
+  s_dadb89a30f1039::t_1eadc027d8bda4 1-90
+iCleaner/Sources/CleanCore/CleanExecutor.swift
+  s_5e3184ae8f2fa5::t_c62647b6f565b4 18-19,40-41,49,544
+iCleaner/AGENTS.md
+  s_5e3184ae8f2fa5::t_c62647b6f565b4 23,85
+iCleaner/Sources/CleanCore/AuditLog.swift
+  s_5e3184ae8f2fa5::t_c62647b6f565b4 315,318-319
+iCleaner/Tests/CleanCoreTests/CleanExecutorTests.swift
+  s_5e3184ae8f2fa5::t_c62647b6f565b4 793-797,800-801,807,809-814,818,1128-1129,1131-1134
+iCleaner/docs/junk-cleaner-execution-plan-claude-20270101.md
+  s_5e3184ae8f2fa5::t_c62647b6f565b4 3,149,203,218-219
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.4.2",
+  "base_commit_sha": "17ed83c185672d130c4bbaee66c48ace91774600",
+  "prompts": {},
+  "sessions": {
+    "s_5e3184ae8f2fa5": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "bb58a765-e7e1-47e9-bdd8-ac01b3b72a40",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Kevin <1811635+kevinchenkai@users.noreply.github.com>"
+    },
+    "s_dadb89a30f1039": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2d151-d1e4-7380-bc27-82f860e12478",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "Kevin <1811635+kevinchenkai@users.noreply.github.com>"
+    }
+  }
+}
