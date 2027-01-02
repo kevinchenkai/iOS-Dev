@@ -14,6 +14,10 @@ mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$BIN_DIR/iCleaner" "$APP/Contents/MacOS/iCleaner"
 cp Resources/Info.plist "$APP/Contents/Info.plist"
 plutil -lint -s "$APP/Contents/Info.plist"
+# 图标和空状态插图，名称和 Info.plist、界面代码里的一致；少一张就停
+for file in AppIcon.icns empty-scan.png empty-history.png empty-growth.png; do
+    cp "Resources/$file" "$APP/Contents/Resources/$file"
+done
 
 # 先存进变量再匹配：直接接 grep -q 会提前关管道，在 pipefail 下可能误判为没有证书
 identities="$(security find-identity -p codesigning)"
