@@ -1,0 +1,37 @@
+iCleaner/Sources/CleanCore/Processes.swift
+  s_5e3184ae8f2fa5::t_6294dff20be4a7 35-36,38,41,74,79,83-88,90-91,135-136,152-153,187-191,196,200-205
+  s_5e3184ae8f2fa5::t_e53fee2669ca42 89
+  s_5e3184ae8f2fa5::t_d37b2523964d5b 206
+iCleaner/Sources/CleanCore/ScanReport.swift
+  s_5e3184ae8f2fa5::t_6294dff20be4a7 58-59,69-76
+  s_5e3184ae8f2fa5::t_ab4db825a3cf7e 77
+iCleaner/Sources/iCleaner/CleanView.swift
+  s_5e3184ae8f2fa5::t_6294dff20be4a7 115-119
+iCleaner/docs/junk-cleaner-execution-plan-claude-20270101.md
+  s_5e3184ae8f2fa5::t_6294dff20be4a7 3
+iCleaner/Sources/CleanCore/CleanScanner.swift
+  s_5e3184ae8f2fa5::t_6294dff20be4a7 77-78
+iCleaner/Sources/icleaner-cli/CommandLineTool.swift
+  s_5e3184ae8f2fa5::t_6294dff20be4a7 94
+iCleaner/docs/cleaning-rules.md
+  s_5e3184ae8f2fa5::t_6294dff20be4a7 22
+iCleaner/Tests/CleanCoreTests/ConfigAndRecheckTests.swift
+  s_5e3184ae8f2fa5::t_6294dff20be4a7 251-252,267-268,282-298,330
+  s_5e3184ae8f2fa5::t_597f1fd34ad7a0 328
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.4.2",
+  "base_commit_sha": "37bbf7bb455d4b81112ffa779dd210575d22d04b",
+  "prompts": {},
+  "sessions": {
+    "s_5e3184ae8f2fa5": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "bb58a765-e7e1-47e9-bdd8-ac01b3b72a40",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Kevin <1811635+kevinchenkai@users.noreply.github.com>"
+    }
+  }
+}
