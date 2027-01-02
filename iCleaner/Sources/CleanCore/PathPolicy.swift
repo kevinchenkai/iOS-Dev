@@ -88,6 +88,9 @@ public struct PathPolicy: Sendable {
         return nil
     }
 
+    /// 这个位置属于哪个要保留的应用。它的上级目录不算
+    static func keptApp(containing path: RelativePath) -> String? { kept.first { $0.contains(path.components) }?.label }
+
     // MARK: - 访问前的检查
 
     /// 主目录之外只有这几处可以读元数据，用来弄清启动入口指向哪里：系统、应用和 Homebrew 装程序的地方。

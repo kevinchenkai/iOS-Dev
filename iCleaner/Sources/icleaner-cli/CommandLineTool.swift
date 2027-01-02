@@ -7,12 +7,14 @@ struct CommandLineTool {
     static let usage = """
     用法：icleaner-cli scan [--json] [--rule <规则 ID>]
           icleaner-cli rehearse [--rule <规则 ID>]
-    scan 只扫描；rehearse 扫描后把可清理的项演练一遍。都不修改任何文件，也不写日志。
+          icleaner-cli space
+    scan 只扫描；rehearse 扫描后把可清理的项演练一遍；space 统计大目录，并和 App 里存的上一次对比。
+    都不修改任何文件，不写日志，也不存统计结果。
     """
 
     static func main() async {
         var arguments = Array(CommandLine.arguments.dropFirst())
-        guard let command = arguments.first, ["scan", "rehearse"].contains(command) else { fail(usage) }
+        guard let command = arguments.first, ["scan", "rehearse", "space"].contains(command), command != "space" || arguments.count == 1 else { fail(usage) }
         arguments.removeFirst()
 
         var asJSON = false
@@ -33,6 +35,11 @@ struct CommandLineTool {
         }
 
         do {
+            if command == "space" {
+                let home = try HomeDirectory()
+                let snapshot = try await SpaceScanner(home: home).scan()
+                return print(describe(snapshot, since: try SpaceHistory.load(from: home).snapshots.first))
+            }
             let report = try await CleanScanner(environment: .live()).scan(rules: rules)
             guard command == "scan" else { return print(describe(try await CleanExecutor(environment: .live()).run(report.readyItems))) }
             print(asJSON ? String(decoding: try report.json(), as: UTF8.self) : describe(report))
@@ -44,6 +51,22 @@ struct CommandLineTool {
     static func fail(_ message: String) -> Never {
         FileHandle.standardError.write(Data((message + "\n").utf8))
         exit(2)
+    }
+
+    static func describe(_ snapshot: SpaceSnapshot, since old: SpaceSnapshot?) -> String {
+        var lines = ["统计到 \(format(snapshot.homeBytes))，没有统计的约 \(snapshot.uncountedBytes.map(format) ?? "未知")，交换文件 \(snapshot.swapBytes.map(format) ?? "未知")，读不到 \(snapshot.unreadable.count) 处"]
+        func add(_ folders: [SpaceFolder], _ indent: String) {
+            for folder in folders {
+                lines.append("\(indent)\(format(folder.bytes))　\(folder.path.components.last!)" + (FolderGuide.note(for: folder.path).map { "（\($0)）" } ?? ""))
+                add(folder.children ?? [], indent + "  ")
+            }
+        }
+        add(snapshot.largeFolders(), "")
+        if let old, let growth = SpaceGrowth(from: old, to: snapshot) {
+            lines.append("\n和 \(old.takenAt.formatted()) 相比，统计到的变化 \(format(growth.homeChange))")
+            lines += growth.changes.map { "  \(format($0.bytes))　\($0.path?.displayPath ?? "零散变化")" + ($0.isRemainder ? "（其余部分）" : "") }
+        }
+        return lines.joined(separator: "\n")
     }
 
     static func describe(_ report: CleanReport) -> String {

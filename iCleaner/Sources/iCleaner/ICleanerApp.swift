@@ -8,6 +8,7 @@ struct ICleanerApp: App {
     @State private var scan = ScanModel()
     @State private var clean = CleanModel.shared
     @State private var history = HistoryModel.shared
+    @State private var space = SpaceModel()
 
     var body: some Scene {
         Window("iCleaner", id: MainView.windowID) {
@@ -16,6 +17,7 @@ struct ICleanerApp: App {
                 .environment(scan)
                 .environment(clean)
                 .environment(history)
+                .environment(space)
         }
         .defaultSize(width: 860, height: 560)
 

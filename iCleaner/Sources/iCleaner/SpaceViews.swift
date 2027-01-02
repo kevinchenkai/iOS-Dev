@@ -1,0 +1,306 @@
+import AppKit
+import CleanCore
+import SwiftUI
+
+/// “大目录”和“空间增长”共用的外壳：没有结果时怎么开始、正在统计时显示什么
+private struct SpacePage<Content: View>: View {
+    let needed: Int
+    let emptyTitle: String
+    let emptyText: String
+    @ViewBuilder let content: (SpaceSnapshot) -> Content
+    @Environment(SpaceModel.self) private var model
+
+    var body: some View {
+        Group {
+            if let progress = model.progress {
+                VStack(spacing: 10) {
+                    ProgressView()
+                    Text("正在统计，通常要半分钟到一分钟")
+                    Text(progress.isEmpty ? " " : "~/" + progress)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                }
+                .padding(32)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if model.history == nil {
+                ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if let latest = model.latest, model.history!.snapshots.count >= needed {
+                content(latest)
+            } else {
+                ContentUnavailableView {
+                    Label(emptyTitle, systemImage: "chart.pie")
+                } description: {
+                    Text(emptyText)
+                } actions: {
+                    Button("开始统计") { model.start() }
+                        .buttonStyle(.borderedProminent)
+                }
+            }
+        }
+        .task { await model.load() }
+        .alert("空间统计", isPresented: Binding(get: { model.problem != nil }, set: { if !$0 { model.dismissProblem() } })) {
+            Button("好") { model.dismissProblem() }
+        } message: {
+            Text(model.problem ?? "")
+        }
+        .toolbar {
+            if model.isScanning {
+                Button("停止", systemImage: "stop.fill") { model.cancel() }
+            } else {
+                Button("重新统计", systemImage: "arrow.clockwise") { model.start() }
+            }
+        }
+    }
+}
+
+private let uncountedNote = "没有统计的：系统、Work、桌面、文稿、下载、照片、影片、音乐、邮件、信息、通讯录、日历、废纸篓，以及应用的沙盒数据（微信聊天记录等）。这些位置 iCleaner 不进去看。"
+
+// MARK: - 大目录
+
+struct ReportView: View {
+    @Environment(SpaceModel.self) private var model
+    @State private var question: FolderQuestion?
+
+    var body: some View {
+        SpacePage(needed: 1, emptyTitle: "还没有统计过", emptyText: "看看主目录里哪些目录最大。只读取大小，不提供删除。") { snapshot in
+            List {
+                Section {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("统计到 \(snapshot.homeBytes.formattedSize)")
+                            .font(.title3.weight(.semibold))
+                            .monospacedDigit()
+                        Text("统计时间：\(snapshot.takenAt.formatted(date: .abbreviated, time: .shortened))。只列出 100 MB 以上的目录，这里不提供删除。")
+                        if let rest = snapshot.uncountedBytes {
+                            Text("磁盘上另外还有约 \(rest.formattedSize) 没有统计。")
+                                .monospacedDigit()
+                        }
+                        Text(uncountedNote)
+                            .font(.caption)
+                        if !snapshot.unreadable.isEmpty {
+                            Text("有 \(snapshot.unreadable.count) 个位置读不到，大小没有算进去。")
+                                .font(.caption)
+                                .help(snapshot.unreadable.prefix(30).map { "~/" + $0 }.joined(separator: "\n"))
+                        }
+                    }
+                    .foregroundStyle(.secondary)
+                    .padding(.vertical, 4)
+                }
+                Section("大目录") {
+                    OutlineGroup(snapshot.largeFolders(), children: \.children) { folder in
+                        FolderRow(folder: folder) { ask(folder, snapshot) }
+                    }
+                }
+            }
+        }
+        .sheet(item: $question) { QuestionSheet(question: $0) }
+    }
+
+    private func ask(_ folder: SpaceFolder, _ snapshot: SpaceSnapshot) {
+        let change = model.compared.flatMap { old in old.change(of: folder.path, to: snapshot).map { (since: old.takenAt, bytes: $0) } }
+        question = FolderQuestion(folder, takenAt: snapshot.takenAt, growth: change)
+    }
+}
+
+private struct FolderRow: View {
+    let folder: SpaceFolder
+    let onAsk: () -> Void
+
+    /// 里面各级看上级的说明就够了，只在最外层说“不认识”
+    private var note: String? {
+        FolderGuide.note(for: folder.path) ?? (folder.path.components.count == 1 ? "不认识这个目录。先弄清是什么再决定，可以点右边的“问 AI”" : nil)
+    }
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(folder.path.components.last!)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .help(folder.path.displayPath)
+                if let note {
+                    Text(note)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(2)
+                }
+            }
+            Spacer()
+            Text(folder.bytes.formattedSize)
+                .monospacedDigit()
+            Button("在访达中显示", systemImage: "folder") { Finder.reveal(folder.path) }
+                .help("在访达中显示")
+            Button("问 AI", systemImage: "text.bubble", action: onAsk)
+                .help("生成一段可以复制给 AI 的说明")
+        }
+        .labelStyle(.iconOnly)
+        .buttonStyle(.borderless)
+    }
+}
+
+private enum Finder {
+    @MainActor static func reveal(_ path: RelativePath) {
+        NSWorkspace.shared.activateFileViewerSelecting([path.components.reduce(URL.homeDirectory) { $0.appending(path: $1) }])
+    }
+}
+
+/// 先看清楚要复制什么，再复制
+private struct QuestionSheet: View {
+    let question: FolderQuestion
+    @State private var isRedacted = true
+    @State private var isCopied = false
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("复制给 AI")
+                .font(.title3.weight(.semibold))
+            Text("iCleaner 不联网，只放进剪贴板，由你粘贴到自己用的 AI 里。复制之前请看一遍。")
+                .foregroundStyle(.secondary)
+            ScrollView {
+                Text(question.text(isRedacted: isRedacted))
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(10)
+            }
+            .background(.quaternary.opacity(0.5), in: .rect(cornerRadius: 8))
+            Toggle("隐去用户名、邮箱、项目路径和编号", isOn: $isRedacted)
+                .onChange(of: isRedacted) { isCopied = false }
+            HStack {
+                Spacer()
+                Button("关闭", role: .cancel) { dismiss() }
+                    .keyboardShortcut(.cancelAction)
+                Button(isCopied ? "已复制" : "复制") {
+                    NSPasteboard.general.clearContents()
+                    isCopied = NSPasteboard.general.setString(question.text(isRedacted: isRedacted), forType: .string)
+                }
+                .buttonStyle(.borderedProminent)
+            }
+        }
+        .padding(20)
+        .frame(width: 560, height: 460)
+    }
+}
+
+// MARK: - 空间增长
+
+struct GrowthView: View {
+    @Environment(SpaceModel.self) private var model
+
+    var body: some View {
+        @Bindable var model = model
+        SpacePage(needed: 2, emptyTitle: "还不能对比", emptyText: "至少要统计过两次才能对比。隔几天再统计一次，就能看出哪个目录变大了。") { latest in
+            List {
+                Section {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Picker("和这一次比", selection: Binding(get: { model.compared?.takenAt }, set: { model.baseline = $0 })) {
+                            ForEach(model.earlier, id: \.takenAt) { Text($0.takenAt.formatted(date: .abbreviated, time: .shortened)).tag(Optional($0.takenAt)) }
+                        }
+                        .fixedSize()
+                        Text("最近一次统计：\(latest.takenAt.formatted(date: .abbreviated, time: .shortened))")
+                            .foregroundStyle(.secondary)
+                        if let growth = model.growth { GrowthSummary(growth: growth) }
+                        if let damaged = model.history?.damaged, damaged > 0 {
+                            Text("有 \(damaged) 份以前的统计读不懂，没有用来对比。")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    .padding(.vertical, 4)
+                }
+                if let growth = model.growth {
+                    changes("变大的", growth.changes.filter { $0.bytes > 0 })
+                    changes("变小的", growth.changes.filter { $0.bytes < 0 }.reversed())
+                    if growth.changes.isEmpty { Text("没有哪个目录变化超过 50 MB。").foregroundStyle(.secondary) }
+                } else {
+                    Text("这两次的统计方法不同，不能对比。请选另一次。").foregroundStyle(.secondary)
+                }
+            }
+        }
+    }
+
+    @ViewBuilder private func changes(_ title: String, _ changes: [SpaceGrowth.Change]) -> some View {
+        if !changes.isEmpty {
+            Section(title) { ForEach(changes) { ChangeRow(change: $0) } }
+        }
+    }
+}
+
+private extension Int64 {
+    var formattedChange: String { (self > 0 ? "+" : self < 0 ? "−" : "") + Swift.abs(self).formattedSize }
+}
+
+private struct GrowthSummary: View {
+    let growth: SpaceGrowth
+
+    var body: some View {
+        Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 16, verticalSpacing: 4) {
+            row("磁盘已用", growth.usedChange)
+                .font(.title3.weight(.semibold))
+            row("统计到的目录", growth.homeChange)
+            row("交换文件", growth.swapChange)
+            row("没有统计到的部分", growth.uncountedChange)
+        }
+        Text(uncountedNote)
+            .font(.caption)
+            .foregroundStyle(.secondary)
+        if !growth.unclear.isEmpty {
+            Text("有 \(growth.unclear.count) 个位置只有一次能读到，受它们影响的零散变化没有列出。")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .help(growth.unclear.prefix(30).map { "~/" + $0 }.joined(separator: "\n"))
+        }
+    }
+
+    private func row(_ title: String, _ bytes: Int64?) -> some View {
+        GridRow {
+            Text(title)
+            Text(bytes?.formattedChange ?? "无法读取")
+                .monospacedDigit()
+                .gridColumnAlignment(.trailing)
+        }
+    }
+}
+
+private struct ChangeRow: View {
+    let change: SpaceGrowth.Change
+
+    private var title: String {
+        guard let path = change.path else { return "主目录里的零散变化" }
+        return path.displayPath + (change.isRemainder ? "（其余部分）" : "")
+    }
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .help(title)
+                if let note = change.path.flatMap(FolderGuide.note) {
+                    Text(note)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(2)
+                }
+            }
+            Spacer()
+            VStack(alignment: .trailing, spacing: 2) {
+                Text(change.bytes.formattedChange)
+                    .foregroundStyle(change.bytes > 0 ? .orange : .green)
+                if !change.isRemainder {
+                    Text("\(change.before.formattedSize) → \(change.after.formattedSize)")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .monospacedDigit()
+            if let path = change.path {
+                Button("在访达中显示", systemImage: "folder") { Finder.reveal(path) }
+                    .labelStyle(.iconOnly)
+                    .buttonStyle(.borderless)
+                    .help("在访达中显示")
+            }
+        }
+    }
+}

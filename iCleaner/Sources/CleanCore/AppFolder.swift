@@ -1,6 +1,6 @@
 import Foundation
 
-/// iCleaner 自己的数据目录 `~/Library/Application Support/iCleaner`：配置、审计日志和执行锁。
+/// iCleaner 自己的数据目录 `~/Library/Application Support/iCleaner`：配置、审计日志、空间统计和执行锁。
 /// 除了清理本身，只有这里会写文件。
 struct AppFolder {
     private static let location = ["Library", "Application Support"]
@@ -27,7 +27,7 @@ struct AppFolder {
 
     /// 文件名按时间排序，后面加几位随机字符避免重名
     func newLog(at date: Date) throws -> AuditLogFile {
-        let name = Self.nameFormat.format(date) + "-" + UUID().uuidString.prefix(8).lowercased() + ".jsonl"
+        let name = Self.newName(at: date, suffix: ".jsonl")
         return AuditLogFile(name: name, file: try folder.makeFolder("logs").newFile(name))
     }
 
@@ -54,13 +54,45 @@ struct AppFolder {
         }
     }
 
+    // MARK: 空间统计
+
+    /// 先写临时文件再换上去，不会留下写了一半的
+    func saveSnapshot(_ data: Data, at date: Date) throws {
+        try folder.makeFolder("snapshots").replaceFile(Self.newName(at: date, suffix: ".json"), with: data)
+    }
+
+    /// 新的在前
+    func snapshots() throws -> [(name: String, read: () throws -> Data)] {
+        let snapshots: DirectoryHandle
+        do { snapshots = try folder.openChild("snapshots") } catch FileSystemError.notFound { return [] }
+        return try snapshots.entryNames().filter { Self.date(of: $0, suffix: ".json") != nil }.reversed().map { name in
+            (name, { try snapshots.readFile(name, limit: Self.logSizeLimit) })
+        }
+    }
+
+    /// 只清确实是自己写的。读不懂的不算数，也不动
+    func discardOldSnapshots(keeping count: Int) throws {
+        let names = try snapshots().filter { (try? $0.read()).flatMap(SpaceHistory.decode) != nil }.map(\.name)
+        let snapshots = try folder.openChild("snapshots")
+        for name in names.dropFirst(count) { try snapshots.discardFile(name) }
+    }
+
+    // MARK: 文件名
+
+    /// 时间加几位随机字符，避免重名
+    private static func newName(at date: Date, suffix: String) -> String {
+        nameFormat.format(date) + "-" + UUID().uuidString.prefix(8).lowercased() + suffix
+    }
+
     private static let nameFormat = Date.VerbatimFormatStyle(
         format: "\(year: .defaultDigits)-\(month: .twoDigits)-\(day: .twoDigits)-\(hour: .twoDigits(clock: .twentyFourHour, hourCycle: .zeroBased))\(minute: .twoDigits)\(second: .twoDigits)",
         locale: Locale(identifier: "en_US_POSIX"), timeZone: .gmt, calendar: Calendar(identifier: .gregorian)
     )
 
-    static func date(ofLog name: String) -> Date? {
-        guard let stem = middle(of: name, prefix: "", suffix: ".jsonl"), stem.count == 26 else { return nil }
+    static func date(ofLog name: String) -> Date? { date(of: name, suffix: ".jsonl") }
+
+    private static func date(of name: String, suffix: String) -> Date? {
+        guard let stem = middle(of: name, prefix: "", suffix: suffix), stem.count == 26 else { return nil }
         let time = String(stem.prefix(17)), tail = stem.dropFirst(17)
         guard tail.first == "-", isHexadecimal(tail.dropFirst()), let date = try? nameFormat.parseStrategy.parse(time), nameFormat.format(date) == time else { return nil }
         return date

@@ -47,6 +47,7 @@
 - 占用按实际分配块统计，与 `du` 一致；预计释放只算独占的块。两个数字不能混用。
 - 只读元数据，不触发 iCloud 下载。除了 `~/Work` 下的 `gradle-wrapper.properties`，不打开文件内容。
 - 没有权限时显示“无法读取”，不显示 0。
+- 空间统计的细则见方案 4.3。改了范围、层数或算法，要把 `SpaceSnapshot.currentMethod` 加一，否则会和旧的快照比出假的增长。
 
 ## 本机实测经验（规则和测试都要覆盖）
 
@@ -72,6 +73,7 @@
 ./scripts/check-sizes.sh                # 把扫描结果和 du 对比，只读
 swift run icleaner-cli scan [--json]    # 扫描真实主目录，只读
 swift run icleaner-cli rehearse         # 再把可清理的项演练一遍，同样只读
+swift run icleaner-cli space            # 统计大目录，和 App 里存的上一次对比，只读
 ```
 
 - `test.sh` 会先跑 `check-readonly.sh`：启动外部命令的 API 哪里都不许有；修改文件的系统调用、移动和删除、写自己的数据、真正动手的开关、放回原处，各自只对固定的文件放行。加新的例外要先说明理由。
