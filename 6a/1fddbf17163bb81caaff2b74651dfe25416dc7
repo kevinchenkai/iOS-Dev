@@ -1,0 +1,64 @@
+iCleaner/Sources/CleanCore/CleanExecutor.swift
+  s_5e3184ae8f2fa5::t_e3f6fe62628079 18-19,21
+  s_5e3184ae8f2fa5::t_00b716ab728c84 41-42,48,157,537
+iCleaner/Sources/CleanCore/DiskMap.swift
+  s_5e3184ae8f2fa5::t_8501e487d61002 1-50
+iCleaner/Tests/CleanCoreTests/CleanExecutorTests.swift
+  s_5e3184ae8f2fa5::t_00b716ab728c84 793-801,808,826,828
+iCleaner/Sources/iCleaner/HistoryView.swift
+  s_5e3184ae8f2fa5::t_88c2d232e2f550 13,26
+iCleaner/Sources/iCleaner/MainView.swift
+  s_5e3184ae8f2fa5::t_3acfc6f82c1c41 45,58
+iCleaner/Sources/iCleaner/DiskMapView.swift
+  s_5e3184ae8f2fa5::t_3acfc6f82c1c41 1-31,34-127
+  s_5e3184ae8f2fa5::t_174ac6de12ef42 32-33
+iCleaner/Sources/iCleaner/Theme.swift
+  s_5e3184ae8f2fa5::t_66a8683f985f2f 5-6,11
+  s_5e3184ae8f2fa5::t_3acfc6f82c1c41 1-4,7-10,12-109
+iCleaner/Sources/iCleaner/ICleanerApp.swift
+  s_5e3184ae8f2fa5::t_3acfc6f82c1c41 22,27-28,35
+iCleaner/Sources/iCleaner/ConfirmSheet.swift
+  s_5e3184ae8f2fa5::t_7fda8e8b4bf966 20,64-65,75,89-92,157-158,163,166
+  s_5e3184ae8f2fa5::t_00b716ab728c84 127
+iCleaner/Sources/iCleaner/SpaceViews.swift
+  s_5e3184ae8f2fa5::t_88c2d232e2f550 8,19-20,22,35-36,52-53,99,125,141-142,164-171,179,228,274-275,313-314,335-342,344-345
+  s_5e3184ae8f2fa5::t_ae294982dddf75 59-89,103-114,116-118,120,122-123,270
+  s_5e3184ae8f2fa5::t_d85e1a2b05d756 231-244,247-249,251,253,265-269,280,285-288,292-302,304,307,346,355
+  s_5e3184ae8f2fa5::t_f5fc535c76d46e 271
+iCleaner/Sources/iCleaner/OverviewView.swift
+  s_5e3184ae8f2fa5::t_ae294982dddf75 66-67,91,161,165,179
+  s_5e3184ae8f2fa5::t_3acfc6f82c1c41 1-65,68-90,92-160,162-164,166-178,180-189
+iCleaner/Tests/CleanCoreTests/DiskMapTests.swift
+  s_5e3184ae8f2fa5::t_8501e487d61002 1-48
+iCleaner/Sources/iCleaner/CleanView.swift
+  s_5e3184ae8f2fa5::t_88c2d232e2f550 21-23,31,36-44,46-48,65-75,85,87,107,109,111-112,115-116,128,130,152-162,166-178,180,189-191,199-200,205-206,226-228,230-233,236-237,242,244-245,249-250,253-258,274-288,290,297,303-308,322,325,350,375-380,382-387
+  s_5e3184ae8f2fa5::t_7fda8e8b4bf966 310-311,313,341-345
+  s_5e3184ae8f2fa5::t_ae294982dddf75 137
+  s_5e3184ae8f2fa5::t_e8c10471fa8963 309
+iCleaner/AGENTS.md
+  s_5e3184ae8f2fa5::t_f3f6bdf815027d 23,68
+iCleaner/Sources/iCleaner/MenuBarContent.swift
+  s_5e3184ae8f2fa5::t_ae294982dddf75 26
+  s_5e3184ae8f2fa5::t_66a8683f985f2f 43-44
+  s_5e3184ae8f2fa5::t_3acfc6f82c1c41 2,5,8-9,11,13,16-25,27-42,45-47,50-51
+iCleaner/docs/junk-cleaner-execution-plan-claude-20270101.md
+  s_5e3184ae8f2fa5::t_f3f6bdf815027d 3,149,172-179,239
+iCleaner/Sources/iCleaner/ScanModel.swift
+  s_5e3184ae8f2fa5::t_3acfc6f82c1c41 23-27
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.4.2",
+  "base_commit_sha": "6a1fddbf17163bb81caaff2b74651dfe25416dc7",
+  "prompts": {},
+  "sessions": {
+    "s_5e3184ae8f2fa5": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "bb58a765-e7e1-47e9-bdd8-ac01b3b72a40",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Kevin <1811635+kevinchenkai@users.noreply.github.com>"
+    }
+  }
+}
