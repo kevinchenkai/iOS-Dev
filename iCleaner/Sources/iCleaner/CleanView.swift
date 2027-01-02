@@ -18,7 +18,9 @@ struct CleanView: View {
                 if model.isScanning {
                     Button("停止", systemImage: "stop.fill") { model.cancel() }
                 } else {
-                    Button("扫描", systemImage: "magnifyingglass") { model.start() }
+                    Button("重新扫描", systemImage: "arrow.clockwise") { model.start() }
+                        .keyboardShortcut("r")
+                        .help("重新扫描（⌘R）")
                 }
             }
     }
@@ -26,19 +28,24 @@ struct CleanView: View {
     @ViewBuilder private var content: some View {
         switch model.phase {
         case .idle:
-            ContentUnavailableView {
-                Label("还没有扫描", systemImage: "sparkles")
-            } description: {
-                Text("扫描只读取文件大小，不会修改任何内容。")
-            } actions: {
+            EmptyState(illustration: "empty-scan", symbol: "sparkles", title: "还没有扫描", text: "看看缓存和旧版本里有多少能清理。扫描只读取大小，不改动任何内容。") {
                 Button("开始扫描") { model.start() }
                     .buttonStyle(.borderedProminent)
             }
         case .scanning(let title):
-            ProgressView(title.isEmpty ? "正在扫描…" : "正在扫描 \(title)…")
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            VStack(spacing: 12) {
+                ProgressView(value: model.progress)
+                    .frame(width: 280)
+                Text("正在扫描")
+                    .font(.headline)
+                Text(title.isEmpty ? " " : title)
+                    .foregroundStyle(.secondary)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         case .failed(let message):
-            ContentUnavailableView("扫描失败", systemImage: "exclamationmark.triangle", description: Text(message))
+            EmptyState(illustration: "", symbol: "exclamationmark.triangle", title: "扫描失败", text: message) {
+                Button("重新扫描") { model.start() }
+            }
         case .finished(let report):
             ReportList(report: report)
                 .safeAreaInset(edge: .bottom, spacing: 0) { SelectionBar(report: report) }
@@ -55,11 +62,17 @@ private struct SelectionBar: View {
         let items = clean.selection(in: report)
         let actions = Dictionary(uniqueKeysWithValues: report.results.map { ($0.rule.id, $0.rule.action) })
         HStack(spacing: 16) {
-            ForEach([CleanAction.delete, .trash], id: \.self) { action in
-                let chosen = items.filter { actions[$0.ruleID] == action }
-                Text("\(action == .delete ? "直接删除" : "移入废纸篓") \(chosen.count) 项，\(chosen.reduce(0) { $0 + $1.reclaimableBytes }.formattedSize)")
-                    .monospacedDigit()
-                    .foregroundStyle(chosen.isEmpty ? .secondary : .primary)
+            if items.isEmpty { Text("没有勾选").foregroundStyle(.secondary) }
+            ForEach([CleanTier.rebuildable, .leftovers], id: \.self) { tier in
+                let chosen = items.filter { actions[$0.ruleID] == tier.action }
+                if !chosen.isEmpty {
+                    Label {
+                        Text("\(tier.outcome) \(chosen.count) 项，\(chosen.reduce(0) { $0 + $1.reclaimableBytes }.formattedSize)")
+                            .monospacedDigit()
+                    } icon: {
+                        Image(systemName: tier.symbol.name).foregroundStyle(tier.symbol.color)
+                    }
+                }
             }
             Spacer()
             Button("全不选") { clean.deselect(items) }
@@ -69,8 +82,9 @@ private struct SelectionBar: View {
                 .disabled(items.isEmpty)
                 .help("先演练一遍并列出明细，确认后才会动手")
         }
+        .controlSize(.large)
         .padding(.horizontal, 20)
-        .padding(.vertical, 10)
+        .padding(.vertical, 12)
         .background(.bar)
     }
 }
@@ -90,23 +104,16 @@ private struct ReportList: View {
     var body: some View {
         List {
             Section {
-                VStack(alignment: .leading, spacing: 6) {
+                VStack(alignment: .leading, spacing: 12) {
                     // 能不能撤销、什么时候释放都不同，不能加成一个数
-                    Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 12, verticalSpacing: 4) {
+                    HStack(alignment: .top, spacing: 0) {
                         ForEach(CleanTier.allCases.filter { $0 != .viewOnly }, id: \.self) { tier in
-                            GridRow {
-                                Label(tier.outcome, systemImage: tier.symbol.name)
-                                    .foregroundStyle(tier.symbol.color)
-                                Text(report.reclaimableBytes(in: tier).formattedSize)
-                                    .monospacedDigit()
-                                    .gridColumnAlignment(.trailing)
-                            }
+                            TierFigure(tier: tier, bytes: report.reclaimableBytes(in: tier))
+                                .frame(maxWidth: .infinity, alignment: .leading)
                         }
                     }
-                    .font(.title3.weight(.semibold))
-                    Text("数字是偏保守的估算；进废纸篓的部分，清空废纸篓后才释放。")
-                        .foregroundStyle(.secondary)
-                    Text("扫描时间：\(report.startedAt.formatted(date: .abbreviated, time: .shortened))")
+                    Text("数字是偏保守的估算，\(report.startedAt.formatted(date: .abbreviated, time: .shortened)) 扫描。进废纸篓的部分，清空废纸篓后才释放。")
+                        .font(.callout)
                         .foregroundStyle(.secondary)
                     if report.configProblem != nil {
                         Label("配置文件无效，已停用所有清理", systemImage: "exclamationmark.triangle.fill")
@@ -118,15 +125,16 @@ private struct ReportList: View {
                             .textSelection(.enabled)
                     }
                 }
-                .padding(.vertical, 4)
+                .padding(.vertical, 6)
             }
+            .listRowSeparator(.hidden)
             ForEach(CleanTier.allCases, id: \.self) { tier in
                 let results = report.results.filter { $0.rule.tier == tier && !isEmpty($0) }
                 if !results.isEmpty {
                     Section {
                         ForEach(results) { RuleRow(result: $0, keepPaths: report.keepPaths) }
                     } header: {
-                        TierHeader(tier: tier, reclaimableBytes: report.reclaimableBytes(in: tier))
+                        TierHeader(tier: tier)
                     }
                 }
             }
@@ -141,36 +149,46 @@ private struct ReportList: View {
     }
 }
 
-private extension CleanTier {
-    /// 直接删除和进废纸篓用不同的图标和颜色，一眼能分清
-    var symbol: (name: String, color: Color) {
-        switch self {
-        case .rebuildable: ("xmark.bin.fill", .red)
-        case .leftovers: ("trash.fill", .green)
-        case .yourCall: ("questionmark.circle", .blue)
-        case .viewOnly: ("eye", .secondary)
+/// 某一档能清理多少，以及清了会怎样
+private struct TierFigure: View {
+    let tier: CleanTier
+    let bytes: Int64
+
+    private var consequence: String {
+        switch tier {
+        case .rebuildable: "无法撤销，需要时会重新下载"
+        case .leftovers: "可以放回原处"
+        case .yourCall: "默认不勾选，看过再决定"
+        case .viewOnly: ""
         }
     }
 
-    var outcome: String {
-        switch self {
-        case .rebuildable: "直接删除"
-        case .leftovers: "移入废纸篓"
-        case .yourCall: "由你决定"
-        case .viewOnly: "只显示"
+    var body: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            HStack(spacing: 6) {
+                Image(systemName: tier.symbol.name)
+                    .foregroundStyle(tier.symbol.color)
+                Text(tier.outcome)
+            }
+            Text(bytes.formattedSize)
+                .font(.title.weight(.semibold))
+                .foregroundStyle(bytes > 0 ? .primary : .secondary)
+            Text(consequence)
+                .font(.callout)
+                .foregroundStyle(.secondary)
         }
+        .accessibilityElement(children: .combine)
     }
 }
 
 private struct TierHeader: View {
     let tier: CleanTier
-    let reclaimableBytes: Int64
 
     private var explanation: String {
         switch tier {
-        case .rebuildable: "默认勾选，确认后直接删除，无法撤销"
-        case .leftovers: "默认勾选，进废纸篓，可以找回"
-        case .yourCall: "默认不勾选，看过影响再决定；进废纸篓，可以找回"
+        case .rebuildable: "确认后直接删除，无法撤销"
+        case .leftovers: "进废纸篓，可以放回原处"
+        case .yourCall: "默认不勾选；清理时进废纸篓，可以放回原处"
         case .viewOnly: "不提供清理"
         }
     }
@@ -178,15 +196,14 @@ private struct TierHeader: View {
     var body: some View {
         HStack(alignment: .firstTextBaseline) {
             Text("第 \(tier.rawValue) 档　\(tier.title)")
+                .font(.headline)
+                .foregroundStyle(.primary)
             Text(explanation)
                 .fontWeight(.regular)
                 .foregroundStyle(.secondary)
-            Spacer()
-            if tier != .viewOnly {
-                Text("小计 \(reclaimableBytes.formattedSize)")
-                    .monospacedDigit()
-            }
         }
+        .padding(.top, 10)
+        .padding(.bottom, 4)
     }
 }
 
@@ -206,33 +223,39 @@ private struct RuleRow: View {
         Binding(get: { clean.isSelected(item, tier: result.rule.tier) }, set: { clean.select(item, $0) })
     }
 
-    private var summary: String {
-        let ready = result.items.filter { $0.state == .ready }
+    /// 右边的大小和它下面的说明。没有大小可写时只有说明
+    private var summary: (size: String?, status: String?) {
+        let ready = result.items.filter { $0.state == .ready }, skipped = result.items.count { $0.state == .blocked }
         switch result.access {
-        case .permissionDenied: return "无法读取"
-        case .disabled: return "已在配置里停用"
-        case .notFound: return "不存在"
-        case .blocked: return result.reasons.map(\.message).joined(separator: "；")
+        case .permissionDenied: return (nil, "无法读取")
+        case .disabled: return (nil, "已在配置里停用")
+        case .notFound: return (nil, "不存在")
+        case .blocked: return (nil, reasons(result.reasons))
         case .readable:
             if result.rule.tier == .viewOnly {
-                let isComplete = result.items.allSatisfy(\.isSizeComplete)
-                if result.items.allSatisfy(\.manifests.isEmpty) { return result.items.flatMap(\.reasons).first?.message ?? "无法读取" }
-                return (isComplete ? "占用 " : "至少占用 ") + result.items.reduce(0) { $0 + $1.allocatedBytes }.formattedSize
+                if result.items.allSatisfy(\.manifests.isEmpty) { return (nil, result.items.flatMap(\.reasons).first?.message ?? "无法读取") }
+                return (result.items.reduce(0) { $0 + $1.allocatedBytes }.formattedSize, result.items.allSatisfy(\.isSizeComplete) ? nil : "有内容读不到，实际更多")
             }
             // 整条规则被拦下时直接说原因，不用展开才看得到
             if !result.reasons.isEmpty {
                 let waiting = result.waitingBytes
-                return result.reasons.map(\.message).joined(separator: "；") + (waiting > 0 ? "，退出后约可释放 \(waiting.formattedSize)" : "")
+                return (nil, reasons(result.reasons) + (waiting > 0 ? "，退出后约可释放 \(waiting.formattedSize)" : ""))
             }
-            let skipped = result.items.count { $0.state == .blocked }
-            return (ready.isEmpty ? "没有可清理的" : "预计释放 " + ready.reduce(0) { $0 + $1.reclaimableBytes }.formattedSize)
-                + (skipped > 0 ? "，跳过 \(skipped) 项" : "")
+            if ready.isEmpty { return (nil, "没有可清理的" + (skipped > 0 ? "，跳过 \(skipped) 项" : "")) }
+            return (ready.reduce(0) { $0 + $1.reclaimableBytes }.formattedSize, "\(ready.count) 项" + (skipped > 0 ? "，跳过 \(skipped) 项" : ""))
         }
     }
 
+    private func reasons(_ reasons: [BlockReason]) -> String { reasons.map(\.message).joined(separator: "；") }
+
     var body: some View {
         DisclosureGroup(isExpanded: $isExpanded) {
-            ForEach(result.items) { ItemRow(item: $0, tier: result.rule.tier, isKeptByUser: !$0.paths.isEmpty && $0.paths.allSatisfy(keepPaths.contains)) }
+            // 位置都一样，写一次就够；不在这个目录下面的才在各自那一行写全
+            Text("位置：\(result.rule.root.displayPath)")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .textSelection(.enabled)
+            ForEach(result.items) { ItemRow(item: $0, rule: result.rule, isKeptByUser: !$0.paths.isEmpty && $0.paths.allSatisfy(keepPaths.contains)) }
         } label: {
             HStack(alignment: .firstTextBaseline) {
                 let ready = result.items.filter { $0.state == .ready }
@@ -248,27 +271,46 @@ private struct RuleRow: View {
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
-                Spacer()
-                Text(summary)
-                    .foregroundStyle(.secondary)
-                    .monospacedDigit()
-                    .multilineTextAlignment(.trailing)
+                Spacer(minLength: 16)
+                VStack(alignment: .trailing, spacing: 2) {
+                    if let size = summary.size {
+                        Text(size)
+                            .fontWeight(.medium)
+                            .foregroundStyle(result.rule.tier == .viewOnly ? .secondary : .primary)
+                    }
+                    if let status = summary.status {
+                        Text(status)
+                            .font(summary.size == nil ? .callout : .caption)
+                            .foregroundStyle(.secondary)
+                            .multilineTextAlignment(.trailing)
+                    }
+                }
+                .monospacedDigit()
             }
+            .padding(.vertical, 3)
         }
     }
 }
 
 private struct ItemRow: View {
     let item: ScanItem
-    let tier: CleanTier
+    let rule: CleanRule
     /// 是用户自己设的保留，可以取消
     let isKeptByUser: Bool
     @Environment(CleanModel.self) private var clean
     @Environment(ScanModel.self) private var scan
 
-    private var symbol: (name: String, color: Color, label: String) {
+    private var tier: CleanTier { rule.tier }
+
+    /// 看名称就知道在哪的不用再写
+    private var unusualPaths: [RelativePath] {
+        item.paths.filter { $0.description != rule.root.description + "/" + item.name }
+    }
+
+    /// 能勾选的不用再标
+    private var symbol: (name: String, color: Color, label: String)? {
         switch item.state {
-        case .ready: (tier.symbol.name, tier.symbol.color, tier.outcome)
+        case .ready: nil
         case .kept: ("lock.fill", .secondary, "保留")
         case .blocked: ("minus.circle.fill", .orange, "跳过")
         case .reportOnly: ("eye", .secondary, "只显示")
@@ -277,10 +319,10 @@ private struct ItemRow: View {
 
     private var size: String {
         guard !item.manifests.isEmpty else { return "" }
-        let allocated = (item.isSizeComplete ? "占用 " : "至少占用 ") + item.allocatedBytes.formattedSize
+        let allocated = (item.isSizeComplete ? "" : "至少 ") + item.allocatedBytes.formattedSize
         // 两个数字口径不同，显示出来有差别时都写。跳过的不会释放，只写占用。
         guard item.state == .ready, item.reclaimableBytes.formattedSize != item.allocatedBytes.formattedSize else { return allocated }
-        return allocated + "，预计释放 " + item.reclaimableBytes.formattedSize
+        return "占用 \(allocated)，预计释放 \(item.reclaimableBytes.formattedSize)"
     }
 
     /// 两天内的加上“几小时前”
@@ -296,14 +338,16 @@ private struct ItemRow: View {
                     .toggleStyle(.checkbox)
                     .labelsHidden()
             }
-            Image(systemName: symbol.name)
-                .foregroundStyle(symbol.color)
-                .accessibilityLabel(symbol.label)
+            if let symbol {
+                Image(systemName: symbol.name)
+                    .foregroundStyle(symbol.color)
+                    .accessibilityLabel(symbol.label)
+            }
             VStack(alignment: .leading, spacing: 2) {
                 Text(item.name)
                     .lineLimit(1)
                     .truncationMode(.middle)
-                ForEach(item.paths, id: \.self) { path in
+                ForEach(unusualPaths, id: \.self) { path in
                     Text(path.displayPath)
                         .font(.caption)
                         .foregroundStyle(.secondary)
@@ -328,17 +372,20 @@ private struct ItemRow: View {
             Text(size)
                 .monospacedDigit()
                 .foregroundStyle(.secondary)
-            if isKeptByUser {
-                Button("取消保留") { scan.setKept(item, false) }
-            } else if tier != .viewOnly, item.state == .ready {
-                Button("始终保留") { scan.setKept(item, true) }
-                    .help("以后扫描都不再列为可清理，随时可以取消")
+            if isKeptByUser { Button("取消保留") { scan.setKept(item, false) } }
+            Menu("更多", systemImage: "ellipsis") {
+                if !isKeptByUser, tier != .viewOnly, item.state == .ready {
+                    Button("始终保留，以后不再列为可清理") { scan.setKept(item, true) }
+                }
+                if let path = item.paths.first { Button("在访达中显示") { Finder.reveal(path) } }
             }
+            .menuStyle(.button)
+            .buttonStyle(.borderless)
+            .menuIndicator(.hidden)
+            .labelStyle(.iconOnly)
+            .fixedSize()
+            .disabled(item.paths.isEmpty)
         }
         .controlSize(.small)
     }
-}
-
-extension Int64 {
-    var formattedSize: String { formatted(.byteCount(style: .file)) }
 }

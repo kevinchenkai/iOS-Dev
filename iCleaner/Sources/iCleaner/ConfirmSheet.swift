@@ -17,7 +17,7 @@ struct ConfirmSheet: View {
             footer
                 .padding()
         }
-        .frame(width: 640, height: 520)
+        .frame(width: 660, height: 480)
         .interactiveDismissDisabled()
     }
 
@@ -61,8 +61,8 @@ struct ConfirmSheet: View {
             if report.items.contains(where: { $0.outcome == .skipped && $0.item.action == .trash }), !AppEnvironment.hasTrashAccess() {
                 TrashAccessHint()
             }
-            section("直接删除，无法撤销", symbol: "xmark.bin.fill", color: .red, passed(report).filter { $0.item.action == .delete })
-            section("移入废纸篓，可以放回", symbol: "trash.fill", color: .green, passed(report).filter { $0.item.action == .trash })
+            section("直接删除，无法撤销", tier: .rebuildable, passed(report).filter { $0.item.action == .delete })
+            section("移入废纸篓，可以放回", tier: .leftovers, passed(report).filter { $0.item.action == .trash })
             let skipped = report.items.filter { $0.outcome != .wouldClean }
             if !skipped.isEmpty {
                 Section("这次不会处理") {
@@ -72,7 +72,7 @@ struct ConfirmSheet: View {
         }
     }
 
-    @ViewBuilder private func section(_ title: String, symbol: String, color: Color, _ items: [CleanReport.Item]) -> some View {
+    @ViewBuilder private func section(_ title: String, tier: CleanTier, _ items: [CleanReport.Item]) -> some View {
         if !items.isEmpty {
             Section {
                 ForEach(items) { item in
@@ -86,8 +86,10 @@ struct ConfirmSheet: View {
                 }
             } header: {
                 HStack {
-                    Label(title, systemImage: symbol)
-                        .foregroundStyle(color)
+                    Image(systemName: tier.symbol.name)
+                        .foregroundStyle(tier.symbol.color)
+                    Text(title)
+                        .foregroundStyle(.primary)
                     Spacer()
                     Text("已勾选 \(items.filter { !excluded.contains($0.id) }.reduce(0) { $0 + $1.item.reclaimableBytes }.formattedSize)")
                         .monospacedDigit()
@@ -115,10 +117,6 @@ struct ConfirmSheet: View {
                 Button("停止") { model.stop() }
                     .disabled(model.isStopping)
             case .confirming(let report):
-                if !AppEnvironment.canCleanForReal {
-                    Label("演练完成。真实清理还没有开放。", systemImage: "lock.fill")
-                        .foregroundStyle(.secondary)
-                }
                 Spacer()
                 Button("取消", role: .cancel) { model.close() }
                     .keyboardShortcut(.cancelAction)
@@ -126,7 +124,7 @@ struct ConfirmSheet: View {
                 Button(confirmTitle(report)) { model.confirm(Set(approved(report).map(\.id))) }
                     .buttonStyle(.borderedProminent)
                     .tint(approved(report, .delete).isEmpty ? .accentColor : .red)
-                    .disabled(approved(report).isEmpty || !AppEnvironment.canCleanForReal)
+                    .disabled(approved(report).isEmpty)
             case .done:
                 Spacer()
                 Button("完成") {
@@ -156,19 +154,16 @@ struct ItemSummary: View {
     var body: some View {
         HStack(alignment: .firstTextBaseline) {
             VStack(alignment: .leading, spacing: 2) {
-                Text("\(item.title)　\(item.name)")
-                    .lineLimit(1)
-                    .truncationMode(.middle)
+                Text(item.title)
+                // 路径是确认的依据，长了就换行，不截断
                 ForEach(item.paths, id: \.self) { path in
                     Text(path)
                         .font(.caption)
                         .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                        .help(path)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
             }
-            Spacer()
+            Spacer(minLength: 16)
             Text(size)
                 .monospacedDigit()
                 .foregroundStyle(.secondary)

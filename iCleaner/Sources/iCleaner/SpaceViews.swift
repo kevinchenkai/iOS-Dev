@@ -5,6 +5,7 @@ import SwiftUI
 /// “大目录”和“空间增长”共用的外壳：没有结果时怎么开始、正在统计时显示什么
 private struct SpacePage<Content: View>: View {
     let needed: Int
+    let illustration: String
     let emptyTitle: String
     let emptyText: String
     @ViewBuilder let content: (SpaceSnapshot) -> Content
@@ -15,7 +16,10 @@ private struct SpacePage<Content: View>: View {
             if let progress = model.progress {
                 VStack(spacing: 10) {
                     ProgressView()
+                        .progressViewStyle(.linear)
+                        .frame(width: 280)
                     Text("正在统计，通常要半分钟到一分钟")
+                        .font(.headline)
                     Text(progress.isEmpty ? " " : "~/" + progress)
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
@@ -28,12 +32,8 @@ private struct SpacePage<Content: View>: View {
             } else if let latest = model.latest, model.history!.snapshots.count >= needed {
                 content(latest)
             } else {
-                ContentUnavailableView {
-                    Label(emptyTitle, systemImage: "chart.pie")
-                } description: {
-                    Text(emptyText)
-                } actions: {
-                    Button("开始统计") { model.start() }
+                EmptyState(illustration: illustration, symbol: "chart.bar.xaxis", title: emptyTitle, text: emptyText) {
+                    Button(model.latest == nil ? "开始统计" : "再统计一次") { model.start() }
                         .buttonStyle(.borderedProminent)
                 }
             }
@@ -49,8 +49,41 @@ private struct SpacePage<Content: View>: View {
                 Button("停止", systemImage: "stop.fill") { model.cancel() }
             } else {
                 Button("重新统计", systemImage: "arrow.clockwise") { model.start() }
+                    .keyboardShortcut("r")
+                    .help("重新统计（⌘R）")
             }
         }
+    }
+}
+
+/// 哪些地方没有统计，点开才看
+private struct UncountedInfo: View {
+    var unreadable: [String] = []
+    @State private var isShown = false
+
+    var body: some View {
+        Button("没有统计的是哪些", systemImage: "info.circle") { isShown = true }
+            .labelStyle(.iconOnly)
+            .buttonStyle(.borderless)
+            .help("没有统计的是哪些")
+            .popover(isPresented: $isShown, arrowEdge: .bottom) {
+                VStack(alignment: .leading, spacing: 10) {
+                    Text(uncountedNote)
+                    if !unreadable.isEmpty {
+                        Text("另外有 \(unreadable.count) 个位置读不到，大小没有算进去：")
+                        ScrollView {
+                            Text(unreadable.map { "~/" + $0 }.joined(separator: "\n"))
+                                .font(.callout)
+                                .foregroundStyle(.secondary)
+                                .textSelection(.enabled)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                        .frame(maxHeight: 160)
+                    }
+                }
+                .padding(16)
+                .frame(width: 360)
+            }
     }
 }
 
@@ -63,32 +96,33 @@ struct ReportView: View {
     @State private var question: FolderQuestion?
 
     var body: some View {
-        SpacePage(needed: 1, emptyTitle: "还没有统计过", emptyText: "看看主目录里哪些目录最大。只读取大小，不提供删除。") { snapshot in
+        SpacePage(needed: 1, illustration: "empty-scan", emptyTitle: "还没有统计过", emptyText: "看看主目录里哪些目录最大。只读取大小，不提供删除。") { snapshot in
             List {
                 Section {
                     VStack(alignment: .leading, spacing: 4) {
-                        Text("统计到 \(snapshot.homeBytes.formattedSize)")
-                            .font(.title3.weight(.semibold))
-                            .monospacedDigit()
-                        Text("统计时间：\(snapshot.takenAt.formatted(date: .abbreviated, time: .shortened))。只列出 100 MB 以上的目录，这里不提供删除。")
-                        if let rest = snapshot.uncountedBytes {
-                            Text("磁盘上另外还有约 \(rest.formattedSize) 没有统计。")
-                                .monospacedDigit()
+                        HStack(alignment: .firstTextBaseline, spacing: 8) {
+                            Text(snapshot.homeBytes.formattedSize)
+                                .font(.title.weight(.semibold))
+                            Text("主目录")
+                                .font(.title3)
+                                .foregroundStyle(.secondary)
+                            Spacer()
+                            if let rest = snapshot.uncountedBytes {
+                                Text("磁盘上另有约 \(rest.formattedSize) 没有统计")
+                                    .foregroundStyle(.secondary)
+                            }
+                            UncountedInfo(unreadable: snapshot.unreadable)
                         }
-                        Text(uncountedNote)
-                            .font(.caption)
-                        if !snapshot.unreadable.isEmpty {
-                            Text("有 \(snapshot.unreadable.count) 个位置读不到，大小没有算进去。")
-                                .font(.caption)
-                                .help(snapshot.unreadable.prefix(30).map { "~/" + $0 }.joined(separator: "\n"))
-                        }
+                        Text("\(snapshot.takenAt.formatted(date: .abbreviated, time: .shortened)) 统计。只列出 100 MB 以上的目录，这里不提供删除。")
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
                     }
-                    .foregroundStyle(.secondary)
-                    .padding(.vertical, 4)
+                    .padding(.vertical, 6)
                 }
-                Section("大目录") {
+                .listRowSeparator(.hidden)
+                Section {
                     OutlineGroup(snapshot.largeFolders(), children: \.children) { folder in
-                        FolderRow(folder: folder) { ask(folder, snapshot) }
+                        FolderRow(folder: folder, share: Double(folder.bytes) / Double(max(snapshot.homeBytes, 1))) { ask(folder, snapshot) }
                     }
                 }
             }
@@ -104,6 +138,8 @@ struct ReportView: View {
 
 private struct FolderRow: View {
     let folder: SpaceFolder
+    /// 占主目录的几成
+    let share: Double
     let onAsk: () -> Void
 
     /// 里面各级看上级的说明就够了，只在最外层说“不认识”
@@ -125,9 +161,14 @@ private struct FolderRow: View {
                         .lineLimit(2)
                 }
             }
-            Spacer()
-            Text(folder.bytes.formattedSize)
-                .monospacedDigit()
+            Spacer(minLength: 16)
+            VStack(alignment: .trailing, spacing: 5) {
+                Text(folder.bytes.formattedSize)
+                    .fontWeight(.medium)
+                    .monospacedDigit()
+                ShareBar(fraction: share, color: Theme.home)
+            }
+            .help("占统计到的 \(share.formatted(.percent.precision(.fractionLength(0...1))))")
             Button("在访达中显示", systemImage: "folder") { Finder.reveal(folder.path) }
                 .help("在访达中显示")
             Button("问 AI", systemImage: "text.bubble", action: onAsk)
@@ -135,12 +176,7 @@ private struct FolderRow: View {
         }
         .labelStyle(.iconOnly)
         .buttonStyle(.borderless)
-    }
-}
-
-private enum Finder {
-    @MainActor static func reveal(_ path: RelativePath) {
-        NSWorkspace.shared.activateFileViewerSelecting([path.components.reduce(URL.homeDirectory) { $0.appending(path: $1) }])
+        .padding(.vertical, 2)
     }
 }
 
@@ -189,25 +225,32 @@ struct GrowthView: View {
 
     var body: some View {
         @Bindable var model = model
-        SpacePage(needed: 2, emptyTitle: "还不能对比", emptyText: "至少要统计过两次才能对比。隔几天再统计一次，就能看出哪个目录变大了。") { latest in
+        SpacePage(needed: 2, illustration: "empty-growth", emptyTitle: "还不能对比", emptyText: "至少要统计过两次才能对比。隔几天再统计一次，就能看出哪个目录变大了。") { latest in
             List {
                 Section {
-                    VStack(alignment: .leading, spacing: 8) {
-                        Picker("和这一次比", selection: Binding(get: { model.compared?.takenAt }, set: { model.baseline = $0 })) {
-                            ForEach(model.earlier, id: \.takenAt) { Text($0.takenAt.formatted(date: .abbreviated, time: .shortened)).tag(Optional($0.takenAt)) }
+                    VStack(alignment: .leading, spacing: 14) {
+                        HStack(alignment: .firstTextBaseline, spacing: 8) {
+                            if let growth = model.growth {
+                                Text(growth.usedChange?.formattedChange ?? "无法读取")
+                                    .font(.title.weight(.semibold))
+                                Text("磁盘已用")
+                                    .font(.title3)
+                                    .foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            Picker("和这一次比", selection: Binding(get: { model.compared?.takenAt }, set: { model.baseline = $0 })) {
+                                ForEach(model.earlier, id: \.takenAt) { Text($0.takenAt.formatted(date: .abbreviated, time: .shortened)).tag(Optional($0.takenAt)) }
+                            }
+                            .fixedSize()
                         }
-                        .fixedSize()
-                        Text("最近一次统计：\(latest.takenAt.formatted(date: .abbreviated, time: .shortened))")
-                            .foregroundStyle(.secondary)
                         if let growth = model.growth { GrowthSummary(growth: growth) }
-                        if let damaged = model.history?.damaged, damaged > 0 {
-                            Text("有 \(damaged) 份以前的统计读不懂，没有用来对比。")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        }
+                        Text(footnote(latest))
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
                     }
-                    .padding(.vertical, 4)
+                    .padding(.vertical, 6)
                 }
+                .listRowSeparator(.hidden)
                 if let growth = model.growth {
                     changes("变大的", growth.changes.filter { $0.bytes > 0 })
                     changes("变小的", growth.changes.filter { $0.bytes < 0 }.reversed())
@@ -219,51 +262,56 @@ struct GrowthView: View {
         }
     }
 
+    private func footnote(_ latest: SpaceSnapshot) -> String {
+        var notes = ["最近一次统计：\(latest.takenAt.formatted(date: .abbreviated, time: .shortened))。"]
+        if let count = model.growth?.unclear.count, count > 0 { notes.append("有 \(count) 个位置只有一次能读到，受它们影响的零散变化没有列出。") }
+        if let damaged = model.history?.damaged, damaged > 0 { notes.append("有 \(damaged) 份以前的统计读不懂，没有用来对比。") }
+        return notes.joined()
+    }
+
     @ViewBuilder private func changes(_ title: String, _ changes: [SpaceGrowth.Change]) -> some View {
         if !changes.isEmpty {
-            Section(title) { ForEach(changes) { ChangeRow(change: $0) } }
+            let largest = changes.map { abs($0.bytes) }.max() ?? 1
+            Section(title) { ForEach(changes) { ChangeRow(change: $0, share: Double(abs($0.bytes)) / Double(largest)) } }
         }
     }
 }
 
-private extension Int64 {
-    var formattedChange: String { (self > 0 ? "+" : self < 0 ? "−" : "") + Swift.abs(self).formattedSize }
-}
-
+/// 多用的空间去了哪里。颜色和磁盘格子图一致
 private struct GrowthSummary: View {
     let growth: SpaceGrowth
 
     var body: some View {
-        Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 16, verticalSpacing: 4) {
-            row("磁盘已用", growth.usedChange)
-                .font(.title3.weight(.semibold))
-            row("统计到的目录", growth.homeChange)
-            row("交换文件", growth.swapChange)
-            row("没有统计到的部分", growth.uncountedChange)
-        }
-        Text(uncountedNote)
-            .font(.caption)
-            .foregroundStyle(.secondary)
-        if !growth.unclear.isEmpty {
-            Text("有 \(growth.unclear.count) 个位置只有一次能读到，受它们影响的零散变化没有列出。")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .help(growth.unclear.prefix(30).map { "~/" + $0 }.joined(separator: "\n"))
+        HStack(alignment: .top, spacing: 0) {
+            figure("主目录", Theme.home, growth.homeChange)
+            figure("交换文件", Theme.swap, growth.swapChange)
+            figure("没有统计", Theme.other, growth.uncountedChange) { UncountedInfo() }
         }
     }
 
-    private func row(_ title: String, _ bytes: Int64?) -> some View {
-        GridRow {
-            Text(title)
+    private func figure(_ title: String, _ color: Color, _ bytes: Int64?, @ViewBuilder info: () -> some View = { EmptyView() }) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            HStack(spacing: 5) {
+                RoundedRectangle(cornerRadius: 2.5, style: .continuous)
+                    .fill(color)
+                    .frame(width: 10, height: 10)
+                Text(title)
+                    .foregroundStyle(.secondary)
+                info()
+            }
+            .font(.callout)
             Text(bytes?.formattedChange ?? "无法读取")
+                .font(.title3.weight(.medium))
                 .monospacedDigit()
-                .gridColumnAlignment(.trailing)
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 
 private struct ChangeRow: View {
     let change: SpaceGrowth.Change
+    /// 和同一组里变化最大的比
+    let share: Double
 
     private var title: String {
         guard let path = change.path else { return "主目录里的零散变化" }
@@ -284,17 +332,19 @@ private struct ChangeRow: View {
                         .lineLimit(2)
                 }
             }
-            Spacer()
-            VStack(alignment: .trailing, spacing: 2) {
-                Text(change.bytes.formattedChange)
-                    .foregroundStyle(change.bytes > 0 ? .orange : .green)
-                if !change.isRemainder {
-                    Text("\(change.before.formattedSize) → \(change.after.formattedSize)")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
+            Spacer(minLength: 16)
+            if !change.isRemainder {
+                Text("\(change.before.formattedSize) → \(change.after.formattedSize)")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .monospacedDigit()
             }
-            .monospacedDigit()
+            VStack(alignment: .trailing, spacing: 5) {
+                Text(change.bytes.formattedChange)
+                    .fontWeight(.medium)
+                    .monospacedDigit()
+                ShareBar(fraction: share, color: Theme.home)
+            }
             if let path = change.path {
                 Button("在访达中显示", systemImage: "folder") { Finder.reveal(path) }
                     .labelStyle(.iconOnly)
@@ -302,5 +352,6 @@ private struct ChangeRow: View {
                     .help("在访达中显示")
             }
         }
+        .padding(.vertical, 2)
     }
 }

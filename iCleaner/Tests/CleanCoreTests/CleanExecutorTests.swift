@@ -790,18 +790,22 @@ import Testing
         #expect(try await executor().run(items, mode: .real).items.map(\.outcome) == [.skipped])
     }
 
-    /// 真实主目录只放行移入废纸篓的规则：直接删除的演练不通过，绕过演练直接执行也不动
-    @Test func realHomeOnlyAllowsTrash() async throws {
-        #expect(CleanExecutor.releasedForRealHome == Set(RuleCatalog.all.filter { $0.tier == .leftovers || $0.tier == .yourCall }.map(\.id)))
-        #expect(CleanExecutor.releasedForRealHome.isDisjoint(with: ["homebrew-downloads", "npm-cacache", "pip-http", "node-gyp-headers"]))
+    /// 真实主目录放行的规则：移入废纸篓的全部，直接删除的只有用户同意过的这 4 条
+    @Test func releasedRulesAreTheAgreedOnes() {
+        let deleting = Set(RuleCatalog.all.filter { $0.action == .delete }.map(\.id)), trashing = Set(RuleCatalog.all.filter { $0.action == .trash }.map(\.id))
+        #expect(CleanExecutor.releasedForRealHome.subtracting(trashing) == ["homebrew-downloads", "npm-cacache", "pip-http", "node-gyp-headers"])
+        #expect(CleanExecutor.releasedForRealHome == deleting.union(trashing))
+    }
+
+    /// 没放行的规则演练不通过，绕过演练直接执行也不动
+    @Test func unreleasedRulesAreNeverTouched() async throws {
         let update = "Library/Caches/com.microsoft.VSCode.ShipIt/update.abc"
         try npmCache()
         try fake.file("\(update)/x")
         let items = try await ready("npm-cacache", "shipit-vscode")
         #expect(items.map(\.ruleID) == ["npm-cacache", "shipit-vscode"])
         var executor = executor { if case .removing(let path) = $0 { Issue.record("不该删除 \(path)") } }
-        executor.treatsAsRealHome = true
-        #expect(executor.canCleanForReal)
+        executor.released = ["shipit-vscode"]
 
         let rehearsal = try await executor.run(items)
         #expect(rehearsal.items.map(\.outcome) == [.skipped, .wouldClean])
@@ -819,9 +823,9 @@ import Testing
     }
 
     @Test func realHomeIsRecognized() throws {
-        #expect(!executor().isRealHome)
+        #expect(executor().released == nil)
         let real = CleanScanner.Environment(home: try HomeDirectory(), launcherDirectories: [], processes: FakeProcesses(result: ProcessSnapshot(processes: [], isComplete: false)))
-        #expect(CleanExecutor(environment: real).isRealHome)
+        #expect(CleanExecutor(environment: real).released == CleanExecutor.releasedForRealHome)
     }
 }
 

@@ -15,11 +15,12 @@ public struct CleanExecutor: Sendable {
     }
 
     /// 真实主目录放行的规则，没放行的连演练都不通过。临时目录里的假数据不受影响。
-    /// 移入废纸篓的全部放行（用户 2027-01-01 同意）；直接删除无法撤销，要用户单独同意并验收后才能加进来（方案 6.2）。
+    /// 移入废纸篓的全部放行（用户 2027-01-01 同意）。直接删除无法撤销，所以逐条写明，新增的不会自动放行：
+    /// 下面 4 条由用户 2027-01-02 单独同意。
     static let releasedForRealHome = Set(RuleCatalog.all.filter { $0.action == .trash }.map(\.id))
+        .union(["homebrew-downloads", "npm-cacache", "pip-http", "node-gyp-headers"])
 
     public enum StartError: Error, Equatable {
-        case notReleased
         case alreadyRunning
         /// 日志写不进去，没有开始
         case logUnavailable
@@ -37,16 +38,14 @@ public struct CleanExecutor: Sendable {
 
     private let environment: CleanScanner.Environment
     private var home: HomeDirectory { environment.home }
-    /// 当前用户的真实主目录，认不准时当作是。创建时就定下来，执行途中不会改口
-    let isRealHome: Bool
+    /// 能处理的规则。创建时就定下来，执行途中不会改口。只有临时目录里的假数据不受限制，是 nil
+    var released: Set<String>?
     var onStep: @Sendable (Step) -> Void = { _ in }
     var makeLog: (@Sendable (Date) throws -> any AuditSink)?
-    /// 供测试把假主目录当作真实的，只会更严
-    var treatsAsRealHome = false
 
     public init(environment: CleanScanner.Environment) {
         self.environment = environment
-        isRealHome = Self.isRealHome(environment.home)
+        released = Self.isRealHome(environment.home) ? Self.releasedForRealHome : nil
     }
 
     // MARK: - 清理
@@ -155,7 +154,7 @@ public struct CleanExecutor: Sendable {
         guard let rule = RuleCatalog.all.first(where: { $0.id == item.ruleID }), rule.action != .reportOnly, !item.manifests.isEmpty else {
             throw Refusal("这一项不能清理")
         }
-        guard !isRestricted || Self.releasedForRealHome.contains(rule.id) else { throw Refusal("这一类还没有开放真实清理") }
+        guard released?.contains(rule.id) ?? true else { throw Refusal("这一类还没有开放真实清理") }
         return rule.action
     }
 
@@ -498,7 +497,6 @@ public struct CleanExecutor: Sendable {
     private func inBatch<Result>(
         _ kind: AuditLine.Kind, _ items: [AuditLine.Item], source: String? = nil, _ body: (Batch) async throws -> Result
     ) async throws -> Result {
-        guard canCleanForReal else { throw StartError.notReleased }
         // 日志的文件名和计划用同一个时间，以后据此确认是自己写的
         let now = environment.now()
         var plan = AuditLine(.plan, at: now)
@@ -530,17 +528,13 @@ public struct CleanExecutor: Sendable {
         return try await body(batch)
     }
 
-    /// 只能清理放行的规则
-    private var isRestricted: Bool { isRealHome || treatsAsRealHome }
-
-    public var canCleanForReal: Bool { !isRestricted || !Self.releasedForRealHome.isEmpty }
-
     /// 有没有权限使用废纸篓。因为别的原因用不了时，演练会说明
     public var hasTrashAccess: Bool {
         do { try EntryPlace.checkTrash(of: home) } catch FileSystemError.permissionDenied { return false } catch {}
         return true
     }
 
+    /// 是不是当前用户的真实主目录，认不准时当作是
     private static func isRealHome(_ home: HomeDirectory) -> Bool {
         guard let entry = getpwuid(getuid()), let real = try? HomeDirectory(path: String(cString: entry.pointee.pw_dir)) else { return true }
         return real.handle.node.id == home.handle.node.id

@@ -10,6 +10,7 @@ struct HistoryView: View {
             .task { await model.load() }
             .toolbar {
                 Button("刷新", systemImage: "arrow.clockwise") { Task { await model.load() } }
+                    .keyboardShortcut("r")
                     .disabled(model.isRestoring)
             }
             .alert("放回原处", isPresented: Binding(get: { model.problem != nil }, set: { if !$0 { model.dismissProblem() } })) {
@@ -22,7 +23,7 @@ struct HistoryView: View {
     @ViewBuilder private var content: some View {
         if let history = model.history {
             if history.batches.isEmpty && history.damaged.isEmpty {
-                ContentUnavailableView("还没有清理过", systemImage: "clock.arrow.circlepath", description: Text("每次清理都会在这里留下记录，保留 90 天；废纸篓里还有的会一直留着。"))
+                EmptyState(illustration: "empty-history", symbol: "clock.arrow.circlepath", title: "还没有清理过", text: "每次清理都会在这里留下记录。移入废纸篓的，可以从这里放回原处。") {}
             } else {
                 List {
                     ForEach(history.batches) { batch in

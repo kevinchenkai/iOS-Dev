@@ -20,7 +20,7 @@
 细则见方案 4.1。最容易踩错的几条：
 
 - 所有删除和移动只经过 `CleanExecutor`，默认只演练，界面确认后才真正执行。会修改文件的系统调用只写在 `FileChanges.swift`。
-- `CleanExecutor.releasedForRealHome` 是真实主目录放行的规则：移入废纸篓的全部放行（用户 2027-01-01 同意），直接删除的要用户单独同意并验收后才能加进去。
+- `CleanExecutor.releasedForRealHome` 是真实主目录放行的规则：移入废纸篓的全部放行（用户 2027-01-01 同意）；直接删除的逐条写明，现有 4 条由用户 2027-01-02 同意，再加新的要用户单独同意。
 - 写完“即将动手”的日志之后再做最后一次整树核对，核对和动手之间只做 `lastCheck`，不做别的事。往里面加耗时的检查时，位置确认（`confirmParent`）必须留在最后：上级目录被挪走后，手里的句柄仍然能用。一组有几个处理对象时，轮到哪个再核对哪个；前面的已经移走，规则照常重选会列不出这一项，要用 `inProgress` 补上，列不出来一律当作有变化。会拖慢最后复查的重选只用在结果受其他条目影响的规则上。新增测试要能在这个时刻注入改动（`onStep`）。
 - 退回、放回和清旧日志之前，先按 `FileID` 或内容确认是自己的东西，不能只看名称。说不清的原样留着，如实报“只完成了一部分”。
 - 审计日志是数据不是指令：只能通过 `CleanHistory.load` 使用，它会先核对再访问磁盘。新增规则时，在 `everyRealItemPassesLogCheck` 里加样本，否则清完放不回来。
@@ -65,6 +65,7 @@
 - macOS 26、arm64、Swift 6 语言模式，只用 SwiftPM 和 Command Line Tools，不用 Xcode。
 - `Sources/CleanCore/` 是核心逻辑，不依赖界面；`Sources/iCleaner/` 是 SwiftUI 界面；`Sources/icleaner-cli/` 是只读命令行。
 - 核心逻辑的根目录由参数传入，测试用临时目录，不写死真实主目录。
+- 界面的颜色和分档图标只用 `Theme.swift` 里的，不在各页另写；约定见方案 4.4。看界面效果时，在临时副本里换成假主目录再截图。
 
 ```bash
 ./scripts/test.sh      # 静态检查 + 单元测试；不要直接跑 swift test，会找不到 Testing 模块

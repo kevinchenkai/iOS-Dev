@@ -20,6 +20,11 @@ final class ScanModel {
     private var scanID = 0
     private var lastStep = -1
 
+    /// 现在有效的扫描结果。正在重新扫描时是上一次的
+    var report: ScanReport? { if case .failed = phase { nil } else { lastReport } }
+    /// 扫描到第几成
+    var progress: Double { Double(lastStep + 1) / Double(RuleCatalog.all.count) }
+
     var isScanning: Bool {
         if case .scanning = phase { true } else { false }
     }

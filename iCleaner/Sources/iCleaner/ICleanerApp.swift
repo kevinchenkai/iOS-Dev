@@ -19,17 +19,20 @@ struct ICleanerApp: App {
                 .environment(history)
                 .environment(space)
         }
-        .defaultSize(width: 860, height: 560)
+        .defaultSize(width: 960, height: 640)
 
         MenuBarExtra {
             MenuBarContent()
                 .environment(disk)
+                .environment(scan)
+                .environment(space)
         } label: {
             HStack {
                 Image(systemName: "internaldrive")
                 Text(disk.availableText)
             }
         }
+        .menuBarExtraStyle(.window)
     }
 }
 
