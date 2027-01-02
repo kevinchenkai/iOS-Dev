@@ -98,6 +98,14 @@ struct FakeProcesses: ProcessProvider {
     func snapshot() -> ProcessSnapshot { result }
 }
 
+/// 中途可以换掉的进程列表
+final class ChangingProcesses: ProcessProvider, @unchecked Sendable {
+    private let lock = NSLock()
+    private var processes: [RunningProcess] = []
+    func set(_ processes: [RunningProcess]) { lock.withLock { self.processes = processes } }
+    func snapshot() -> ProcessSnapshot { ProcessSnapshot(processes: lock.withLock { processes }, isComplete: true) }
+}
+
 extension CleanScanner {
     func scan(_ ruleID: String) async throws -> RuleResult {
         try await scan(rules: RuleCatalog.all.filter { $0.id == ruleID }).results[0]

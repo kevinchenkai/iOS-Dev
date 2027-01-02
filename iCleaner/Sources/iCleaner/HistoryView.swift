@@ -22,7 +22,7 @@ struct HistoryView: View {
     @ViewBuilder private var content: some View {
         if let history = model.history {
             if history.batches.isEmpty && history.damaged.isEmpty {
-                ContentUnavailableView("还没有清理过", systemImage: "clock.arrow.circlepath", description: Text("每次清理都会在这里留下记录，保留 90 天；还能放回的会一直留着。"))
+                ContentUnavailableView("还没有清理过", systemImage: "clock.arrow.circlepath", description: Text("每次清理都会在这里留下记录，保留 90 天；废纸篓里还有的会一直留着。"))
             } else {
                 List {
                     ForEach(history.batches) { batch in
@@ -96,7 +96,8 @@ struct HistoryView: View {
         switch entry.recovery {
         case .possible:
             (entry.waiting.count < entry.moves.count ? "一部分已经在原处，其余的在废纸篓里叫：" : "在废纸篓里叫：") + entry.waiting.map(\.trashName).joined(separator: "、")
-        case .lost: "废纸篓清空过，或者有内容已经不在里面，不能放回"
+        case .lost: entry.wasRestored ? "当时已经放回，后来又有变化，现在不全在原处了" : "废纸篓清空过，或者有内容已经不在里面，不能放回"
+        case .superseded: "后来又清理过同样的内容，以后来那条记录为准"
         case .unknown: "看不到东西现在在哪，可能没有“完全磁盘访问权限”"
         case .nothing, .done: nil
         }

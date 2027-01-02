@@ -424,6 +424,89 @@ import Testing
         #expect(try RuleConfig.load(from: home).get().keepPaths == items[0].paths)
     }
 
+    private static let npmInstall = RunningProcess(id: 9, path: "/usr/local/bin/node", arguments: ["npm install x"], startedAt: .now)
+
+    /// 切换到要清理的那个版本
+    private static func switchLauncher(_ fake: FakeHome) throws {
+        try FileManager.default.removeItem(atPath: fake.path(".local/bin/claude"))
+        try fake.link(".local/bin/claude", to: fake.path("\(versions)/2.1.1"))
+    }
+
+    /// 等配置锁的时候，外面启动了程序或切换了版本：要用等完之后的情况判断，连“即将动手”都不该写
+    @Test(arguments: ["npm-cacache", "claude-cli-versions"]) func factsAreReadAfterWaitingForTheLock(_ rule: String) async throws {
+        try npmCache()
+        try claudeVersions()
+        let items = try await ready(rule)
+        let processes = ChangingProcesses()
+        var environment = fake.environment()
+        environment.processes = processes
+        var lock = try AppFolder(creatingIn: fake.home).lockConfig(waits: false)
+        #expect(lock != nil)
+        let running = Task { [executor = CleanExecutor(environment: environment)] in try await executor.run(items, mode: .real) }
+        // 计划写好之后就在等锁了
+        let logs = fake.path("Library/Application Support/iCleaner/logs")
+        while ((try? FileManager.default.contentsOfDirectory(atPath: logs)) ?? []).isEmpty { try await Task.sleep(for: .milliseconds(5)) }
+        try await Task.sleep(for: .milliseconds(150))
+        processes.set([Self.npmInstall])
+        try Self.switchLauncher(fake)
+        withExtendedLifetime(lock) {}
+        lock = nil
+        #expect(try await running.value.items.map(\.outcome) == [.skipped])
+        #expect(exists(".npm/_cacache/a/b") && exists("\(Self.versions)/2.1.1") && exists("\(Self.versions)/bundles/2.1.1@abc/bin/claude"))
+        #expect(try trashNames().isEmpty)
+    }
+
+    /// 锁一直在别人手里：不能一直等下去，跳过并说明；等的时候也能取消
+    @Test(arguments: [false, true]) func busySettingsNeverBlockCleaning(_ cancels: Bool) async throws {
+        try npmCache()
+        let items = try await ready("npm-cacache"), before = fake.contents()
+        let lock = try AppFolder(creatingIn: fake.home).lockConfig(waits: false)
+        let started = ContinuousClock.now
+        let running = Task { [executor = executor()] in try await executor.run(items, mode: .real) }
+        if cancels { running.cancel() }
+        let report = try await running.value
+        #expect(ContinuousClock.now - started < .seconds(10))
+        #expect(report.items.map(\.outcome) == [cancels ? .notStarted : .skipped] && report.wasCancelled == cancels)
+        if !cancels { #expect(report.items[0].message == "设置正在被修改，请稍后再试") }
+        #expect(fake.contents().filter { !$0.key.contains("iCleaner") } == before.filter { !$0.key.contains("iCleaner") })
+        withExtendedLifetime(lock) {}
+    }
+
+    /// 两个锁指向同一个文件会自己等自己：直接拒绝开始
+    @Test func sharedLockFileIsRefused() async throws {
+        try npmCache()
+        let items = try await ready("npm-cacache")
+        try fake.text("Library/Application Support/iCleaner/config.lock", "")
+        try FileManager.default.linkItem(atPath: fake.path("Library/Application Support/iCleaner/config.lock"), toPath: fake.path("Library/Application Support/iCleaner/execution.lock"))
+        await #expect(throws: CleanExecutor.StartError.logUnavailable) { try await executor().run(items, mode: .real) }
+        #expect(throws: FileSystemError.self) { try RuleConfig.keep(items[0].paths, in: fake.home) }
+        #expect(exists(".npm/_cacache/a/b"))
+    }
+
+    /// 整棵核对期间启动了程序、或者切换了版本：动手前一刻要能发现。一组里移走第一个之后才切换的，要退回
+    @Test(arguments: [0, 1, 2]) func useIsCheckedRightBeforeActing(_ moves: Int) async throws {
+        try npmCache()
+        try claudeVersions()
+        let items = try await ready(moves == 0 ? "npm-cacache" : "claude-cli-versions")
+        let processes = ChangingProcesses(), fake = fake, count = Events()
+        var environment = fake.environment()
+        environment.processes = processes
+        var executor = CleanExecutor(environment: environment)
+        executor.onStep = { step in
+            switch step {
+            case .ready where moves == 0: processes.set([Self.npmInstall])
+            case .moving:
+                count.add("moving")
+                if count.all.count == moves { do { try Self.switchLauncher(fake) } catch { Issue.record(error) } }
+            default: break
+            }
+        }
+        let report = try await executor.run(items, mode: .real)
+        #expect(report.items.map(\.outcome) == [.failed])
+        #expect(exists(".npm/_cacache/a/b") && exists("\(Self.versions)/2.1.1") && exists("\(Self.versions)/bundles/2.1.1@abc/bin/claude"))
+        #expect(try trashNames().isEmpty)
+    }
+
     private final class Events: @unchecked Sendable {
         private let lock = NSLock()
         private var names: [String] = []
@@ -588,7 +671,12 @@ import Testing
     private func trashed() async throws -> CleanHistory.Entry {
         let items = try await fake.scanner().scan("shipit-vscode").items
         #expect(try await executor.run(items, mode: .real).items.map(\.outcome) == [.trashed])
-        return try #require(try CleanHistory.load(from: fake.home).batches.first?.entries.first)
+        return try latestCleaning()
+    }
+
+    /// 同一秒里的几批，文件名分不出先后，所以按批次号取
+    private func latestCleaning() throws -> CleanHistory.Entry {
+        try #require(try CleanHistory.load(from: fake.home).batches.filter { $0.kind == .clean }.max { $0.sequence < $1.sequence }?.entries.first)
     }
 
     private static let logs = "Library/Application Support/iCleaner/logs"
@@ -727,6 +815,9 @@ import Testing
         let history = try CleanHistory.load(from: fake.home)
         #expect(history.damaged == [restoreLog])
         #expect(history.entry(second.id)?.recovery == .possible)
+        // 单独看是完好的，和别的批次矛盾：过期了也要留着给人看
+        try await cleanSomethingElse(onDay: 100)
+        #expect(try logNames().contains(restoreLog))
         #expect(try await executor.restore(second).items[0].outcome == .restored)
     }
 
@@ -736,13 +827,122 @@ import Testing
         #expect(try await executor.restore(first).items[0].outcome == .restored)
         try move("\(Self.root)/update.abc", ".Trash/" + first.moves[0].trashName)
         #expect(try CleanHistory.load(from: fake.home).entry(first.id)?.recovery == .possible)
+        #expect(try CleanHistory.load(from: fake.home).entry(first.id)?.wasRestored == true)
         try move(".Trash/" + first.moves[0].trashName, "\(Self.root)/update.abc")
 
         let items = try await fake.scanner().scan("shipit-vscode").items
         #expect(try await executor.run(items, mode: .real).items.map(\.outcome) == [.trashed])
         let history = try CleanHistory.load(from: fake.home)
-        #expect(history.entry(first.id)?.recovery == .done)
+        #expect(history.entry(first.id)?.recovery == .superseded)
         #expect(history.batches.flatMap(\.entries).filter(\.canRestore).count == 1)
+    }
+
+    /// 在第 `days` 天跑一批不相干的清理，顺带触发清旧日志
+    private func cleanSomethingElse(onDay days: Double) async throws {
+        try fake.file("Library/Caches/pip/http/x")
+        let environment = fake.environment(hoursLater: days * 24)
+        let items = try await CleanScanner(environment: environment).scan("pip-http").items
+        #expect(try await CleanExecutor(environment: environment).run(items, mode: .real).items.map(\.outcome) == [.deleted])
+    }
+
+    /// 清理、放回两轮之后又被挪进废纸篓：最后一次负责放回，过期也不能清掉它的记录
+    @Test func restoredTwiceThenTrashedAgain() async throws {
+        let first = try await trashed()
+        #expect(try await executor.restore(first).items[0].outcome == .restored)
+        let second = try await trashed()
+        #expect(try await executor.restore(second).items[0].outcome == .restored)
+        try move("\(Self.root)/update.abc", ".Trash/" + second.moves[0].trashName)
+
+        try await cleanSomethingElse(onDay: 100)
+        let history = try CleanHistory.load(from: fake.home)
+        #expect(history.entry(first.id)?.recovery == .superseded && history.entry(second.id)?.recovery == .possible)
+        #expect(try await executor.restore(first).items[0].outcome == .skipped)
+        #expect(try await executor.restore(second).items[0].outcome == .restored)
+        #expect(exists("\(Self.root)/update.abc/x"))
+    }
+
+    /// 放回过的又被挪进废纸篓，这时偏偏看不到废纸篓：不能当成还在原处，记录要留到看得清为止
+    @Test func unreadableTrashKeepsTheLog() async throws {
+        let entry = try await trashed()
+        #expect(try await executor.restore(entry).items[0].outcome == .restored)
+        try move("\(Self.root)/update.abc", ".Trash/" + entry.moves[0].trashName)
+        chmod(fake.path(".Trash"), 0)
+        defer { chmod(fake.path(".Trash"), 0o700) }
+        #expect(try CleanHistory.load(from: fake.home).entry(entry.id)?.recovery == .unknown)
+        let before = Set(try logNames())
+        try await cleanSomethingElse(onDay: 100)
+        #expect(try before.isSubset(of: logNames()))
+        chmod(fake.path(".Trash"), 0o700)
+        #expect(try await executor.restore(entry).items[0].outcome == .restored)
+    }
+
+    /// 上次放回的结果没记下来，之后这一组多了成员又清理了一次：旧记录不能绕过新的一组单独放回。
+    /// 时钟往回跳过也一样，先后看批次号
+    @Test(arguments: [false, true], [60.0, 50]) func olderRecordCannotBypassTheLargerGroup(_ isMemberMissing: Bool, _ hoursLater: Double) async throws {
+        for path in ["caches/8.1", "caches/9.1"] { try fake.file(".gradle/\(path)/x") }
+        try fake.text("Work/a/gradle/wrapper/gradle-wrapper.properties", "distributionUrl=https\\://services.gradle.org/distributions/gradle-9.1-all.zip\n")
+        func clean(_ hoursLater: Double) async throws -> CleanHistory.Entry {
+            let environment = fake.environment(hoursLater: hoursLater)
+            let items = try await CleanScanner(environment: environment).scan("gradle-unused").items.filter { $0.state == .ready }
+            #expect(try await CleanExecutor(environment: environment).run(items, mode: .real).items.map(\.outcome) == [.trashed])
+            return try latestCleaning()
+        }
+        let first = try await clean(55)
+        let home = fake.home
+        var limited = executor
+        limited.makeLog = { LimitedLog(file: try AppFolder(creatingIn: home).newLog(at: $0), limit: 2) }
+        #expect(try await limited.restore(first).logFailed)
+
+        try fake.file(".gradle/daemon/8.1/x")
+        let second = try await clean(hoursLater)
+        #expect(second.batch != first.batch && first.moves.count == 1 && second.moves.count == 2)
+        if isMemberMissing { try move(".Trash/" + second.moves[1].trashName, "aside") }
+
+        let history = try CleanHistory.load(from: fake.home)
+        #expect(history.entry(first.id)?.recovery == .superseded)
+        #expect(history.entry(second.id)?.recovery == (isMemberMissing ? .lost : .possible))
+        #expect(try await executor.restore(first).items[0].outcome == .skipped)
+        #expect(!exists(".gradle/caches/8.1"))
+        #expect(try await executor.restore(second).items[0].outcome == (isMemberMissing ? .skipped : .restored))
+        #expect(exists(".gradle/caches/8.1") == !isMemberMissing)
+    }
+
+    /// 同一个东西清理过两次，放回记录被改成指向更晚的那次：还没清理就先放回，说不通
+    @Test func restoreCannotPredateItsSource() async throws {
+        let first = try await trashed()
+        #expect(try await executor.restore(first).items[0].outcome == .restored)
+        let restoreLog = try #require(try CleanHistory.load(from: fake.home).batches.first { $0.kind == .restore }?.id)
+        let second = try await trashed()
+        #expect(first.moves == second.moves)
+        let path = Self.logs + "/" + restoreLog
+        let text = try String(contentsOfFile: fake.path(path), encoding: .utf8)
+        try fake.text(path, text.replacing(first.batch, with: second.batch))
+        let history = try CleanHistory.load(from: fake.home)
+        #expect(history.damaged == [restoreLog] && history.entry(second.id)?.wasRestored == false)
+    }
+
+    /// 有日志一时读不出来，新的一批不能和它撞号，否则两份都会作废
+    @Test func unreadableLogStillTakesItsNumber() async throws {
+        let entry = try await trashed()
+        let path = fake.path(Self.logs + "/" + entry.batch)
+        chmod(path, 0)
+        try await cleanSomethingElse(onDay: 3)
+        #expect(try CleanHistory.load(from: fake.home).damaged == [entry.batch])
+        chmod(path, 0o600)
+        let history = try CleanHistory.load(from: fake.home)
+        #expect(history.damaged.isEmpty && history.entry(entry.id)?.recovery == .possible)
+    }
+
+    /// 批次号重复时说不清先后：都不认，也都不清
+    @Test func repeatedSequenceIsDamaged() async throws {
+        let entry = try await trashed()
+        #expect(try await executor.restore(entry).items[0].outcome == .restored)
+        let second = try await trashed()
+        let path = Self.logs + "/" + second.batch
+        let text = try String(contentsOfFile: fake.path(path), encoding: .utf8)
+        #expect(text.contains(#""sequence":3"#))
+        try fake.text(path, text.replacing(#""sequence":3"#, with: #""sequence":1"#))
+        #expect(try Set(CleanHistory.load(from: fake.home).damaged).isSuperset(of: [entry.batch, second.batch]))
     }
 
     /// 移过去之后核对时，有读不到的就是核对失败；指向自己内部的绝对链接不算
@@ -934,7 +1134,7 @@ import Testing
         let text = String(decoding: data, as: UTF8.self).replacing(try Regex(#""time":"[^"]*""#), with: #""time":"2020-01-01T12:00:00Z""#)
         #expect(CleanHistory.isLog(old, Data(text.utf8)))
         try fake.text(Self.logs + "/" + old, text)
-        try AppFolder(creatingIn: fake.home).discardOldLogs(now: .now, except: [])
+        try AppFolder(creatingIn: fake.home).discardOldLogs([name, old], now: .now)
         #expect(try Set(logNames()) == [name, old])
     }
 

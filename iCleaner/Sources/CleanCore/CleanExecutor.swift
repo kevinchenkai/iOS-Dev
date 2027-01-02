@@ -3,8 +3,8 @@ import Foundation
 
 /// 唯一的清理入口。默认只演练；真正动手时逐项复核、逐项记日志。
 ///
-/// 每一项的顺序：重新扫描所在规则并与确认时的清单比对 → 写“即将动手”的日志 →
-/// 自己从主目录逐级打开并持有句柄，把配置和整棵子树再核对一遍 → 动手 → 写结果。
+/// 每一项的顺序：拿配置锁 → 重新扫描所在规则并与确认时的清单比对 → 写“即将动手”的日志 →
+/// 自己从主目录逐级打开并持有句柄，把整棵子树再核对一遍 → 快速复查进程、启动入口和配置 → 动手 → 写结果。
 /// 移动之后还要核对移过去的内容；退回和放回只动能确认身份的那个。
 /// 任何一步不确定就跳过，日志写不进去就停止。
 public struct CleanExecutor: Sendable {
@@ -95,8 +95,11 @@ public struct CleanExecutor: Sendable {
             return outcome
         }
 
-        let action: CleanAction, moves: [AuditLine.Move], config: RuleConfig
+        let action: CleanAction, moves: [AuditLine.Move], config: RuleConfig, lock: ExclusiveLock?
         do {
+            // 做完这一项才放开配置锁：“始终保留”要么赶在前面生效，要么等这一项做完再保存。
+            // 等锁的时候外面可能会变，所以拿到之后才能开始判断
+            lock = batch == nil ? nil : try await lockConfig()
             // 进程、启动入口和配置都重新读取
             let review = try CleanScanner(environment: environment).review([item])
             if let problem = review.problems[item.id] { return finish(.init(.skipped, problem.message)) }
@@ -110,6 +113,7 @@ public struct CleanExecutor: Sendable {
         } catch {
             return finish(.init(.skipped, Self.describe(error)))
         }
+        defer { withExtendedLifetime(lock) {} }
         guard let batch else { return .init(.wouldClean) }
 
         onStep(.checked(item.id))
@@ -121,17 +125,24 @@ public struct CleanExecutor: Sendable {
         // 已经动手就要做完，不受取消影响：新任务不继承取消状态
         let outcome = await Task {
             do {
-                // 做完这一项才放开配置锁：“始终保留”要么赶在前面生效，要么等这一项做完再保存
-                let lock = try AppFolder(existingIn: home).lockConfig()
-                defer { withExtendedLifetime(lock) {} }
                 let targets = try prepare(item, for: action, config)
                 onStep(.ready(item.id))
-                return action == .trash ? trash(targets, moves: moves, config) : delete(targets, config)
+                return action == .trash ? trash(item, targets, moves: moves, config) : delete(item, targets, config)
             } catch {
                 return Outcome(.skipped, Self.describe(error))
             }
         }.value
         return finish(outcome)
+    }
+
+    /// 正在保存设置时稍等一下，等太久就跳过这一项。可以取消
+    private func lockConfig() async throws -> ExclusiveLock {
+        let folder = try AppFolder(existingIn: home)
+        for _ in 0..<20 {
+            if let lock = try folder.lockConfig(waits: false) { return lock }
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        throw Refusal("设置正在被修改，请稍后再试")
     }
 
     /// 只认规则表里的分档
@@ -179,8 +190,14 @@ public struct CleanExecutor: Sendable {
         return target
     }
 
-    /// 停用规则、延长静置时间、多留几个版本，都可能让这一项不该再清，所以有任何变化都不动。
-    /// 核对内容要花时间，手动编辑又不会等锁，所以每次动手前一刻都要再问一次
+    /// 核对内容要花时间，这期间可能有人启动了程序、切换了版本，手动编辑配置又不会等锁，
+    /// 所以每次动手前一刻都要再问一次
+    private func lastCheck(_ item: ScanItem, _ config: RuleConfig) throws {
+        if let problem = CleanScanner(environment: environment).lastMomentProblem(with: item) { throw Refusal(problem.message) }
+        try checkConfig(config)
+    }
+
+    /// 停用规则、延长静置时间、多留几个版本，都可能让这一项不该再清，所以有任何变化都不动
     private func checkConfig(_ config: RuleConfig) throws {
         guard case .success(config) = environment.config() else { throw Refusal("设置刚刚改过，请重新扫描") }
     }
@@ -237,14 +254,14 @@ public struct CleanExecutor: Sendable {
         }
     }
 
-    private func trash(_ targets: [Target], moves: [AuditLine.Move], _ config: RuleConfig) -> Outcome {
+    private func trash(_ item: ScanItem, _ targets: [Target], moves: [AuditLine.Move], _ config: RuleConfig) -> Outcome {
         let steps = zip(targets, moves).map { target, move in
             let destination = EntryPlace.trash(of: home, move.trashName)
             return Relocation(
                 move: move, node: target.node, path: target.manifest.target, source: EntryPlace(target.parent, target.name), destination: destination,
                 // 移前一个的时候，这一个里面可能又变了，所以轮到谁就把谁整棵再核对一遍
                 confirm: { _ = try prepare(target.manifest, config) },
-                isAllowed: { try checkConfig(config) },
+                isAllowed: { try lastCheck(item, config) },
                 // 核对和移动之间还有极短的空隙，移过去之后里面也必须还是清单上的那些
                 verify: {
                     guard target.node.kind == .directory else { return }
@@ -265,7 +282,7 @@ public struct CleanExecutor: Sendable {
         let source: EntryPlace
         let destination: EntryPlace
         let confirm: () throws -> Void
-        /// 动手前一刻的最后检查，要快
+        /// 动手前一刻的最后检查，不遍历内容
         let isAllowed: () throws -> Void
         let verify: () throws -> Void
     }
@@ -310,13 +327,13 @@ public struct CleanExecutor: Sendable {
 
     // MARK: 直接删除
 
-    private func delete(_ targets: [Target], _ config: RuleConfig) -> Outcome {
+    private func delete(_ item: ScanItem, _ targets: [Target], _ config: RuleConfig) -> Outcome {
         var removed = 0, hasChanged = false
         do {
             for target in targets {
                 var deletion = Deletion(target, onStep: onStep)
+                try lastCheck(item, config)
                 try confirm(target)
-                try checkConfig(config)
                 defer {
                     removed += deletion.removed
                     hasChanged = hasChanged || deletion.hasChanged
@@ -413,6 +430,7 @@ public struct CleanExecutor: Sendable {
             case .nothing: throw Refusal("这一项没有可以放回的内容")
             case .done: throw Refusal("已经在原处了")
             case .lost: throw Refusal("有内容已经不在废纸篓里了")
+            case .superseded: throw Refusal("后来又清理过一次，要用后来那条记录放回")
             case .unknown: throw Refusal("看不到东西现在在哪，可能没有权限")
             }
             let moves = entry.waiting
@@ -484,10 +502,13 @@ public struct CleanExecutor: Sendable {
             let folder = try AppFolder(creatingIn: home)
             lock = try folder.lock()
             guard lock != nil else { throw StartError.alreadyRunning }
+            let history = try CleanHistory.load(from: home)
+            plan.sequence = history.nextSequence
+            guard plan.sequence != nil else { throw StartError.logUnavailable }
             batch = Batch(log: try makeLog?(now) ?? folder.newLog(at: now))
             guard batch.record(plan) else { throw StartError.logUnavailable }
-            // 新日志能用了才清旧的。清不掉不影响清理；看不出哪些还有用，就都留着
-            if let history = try? CleanHistory.load(from: home) { try? folder.discardOldLogs(now: now, except: history.needed) }
+            // 新日志能用了才清旧的。清不掉不影响清理
+            try? folder.discardOldLogs(history.expendable, now: now)
         } catch let error as StartError {
             throw error
         } catch {

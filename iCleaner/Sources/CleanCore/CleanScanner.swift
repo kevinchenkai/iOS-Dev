@@ -109,6 +109,13 @@ public struct CleanScanner: Sendable {
         }
         return (problems, report.config)
     }
+
+    /// 动手前一刻的快速复查：重新读取进程和启动入口，不遍历内容。返回不能动手的原因。
+    /// 整棵核对要花时间，这期间可能有人启动了程序，或者切换了版本
+    func lastMomentProblem(with item: ScanItem) -> BlockReason? {
+        guard let rule = RuleCatalog.all.first(where: { $0.id == item.ruleID }) else { return BlockReason(.changedSinceScan) }
+        return Pass(environment: environment).useProblem(rule, item.paths)
+    }
 }
 
 /// 一次扫描共用的状态：同一份进程列表、启动入口和配置
@@ -242,6 +249,13 @@ private struct Pass {
 
     private func processRunning(inside path: RelativePath) -> RunningProcess? {
         processes.first { $0.touches(path, home: home) }?.process
+    }
+
+    /// 有没有谁在用。一组里的几个位置一起看：前一个移走之后，入口断在它那里，也算还在用这一组
+    func useProblem(_ rule: CleanRule, _ paths: [RelativePath]) -> BlockReason? {
+        if let problem = ruleProblems(rule).first { return problem }
+        if paths.contains(where: launchers.refers(to:)) { return BlockReason(.usedByLauncher) }
+        return paths.lazy.compactMap(processRunning).first.map { BlockReason(.inUse, "\($0.name)（进程 \($0.id)）") }
     }
 }
 

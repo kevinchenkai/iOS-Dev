@@ -170,7 +170,13 @@ extension DirectoryHandle {
         for _ in 0..<100 {
             var fd = openat(descriptor, name, flags)
             if fd < 0, errno == ENOENT { fd = openat(descriptor, name, flags | O_CREAT | O_EXCL, 0o600) }
-            if fd >= 0 { return ExclusiveLock(descriptor: fd) }
+            if fd >= 0 {
+                let lock = ExclusiveLock(descriptor: fd)
+                var st = stat()
+                // 两个锁名指向同一个文件时会自己等自己，这样的锁不能用
+                guard fstat(fd, &st) == 0, st.st_mode & S_IFMT == S_IFREG, st.st_nlink == 1 else { throw FileSystemError.failed(path, code: EMLINK) }
+                return lock
+            }
             if errno == EWOULDBLOCK { return nil }
             guard [EINTR, EEXIST, ENOENT].contains(errno) else { break }
         }
