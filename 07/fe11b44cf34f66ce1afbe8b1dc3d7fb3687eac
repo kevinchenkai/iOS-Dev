@@ -1,0 +1,40 @@
+iCleaner/Sources/iCleaner/CleanView.swift
+  s_5e3184ae8f2fa5::t_57584b5524aac2 239-240,246,317-318,323-326,328-330,380-382
+  s_5e3184ae8f2fa5::t_02a245105fc644 327,376
+  s_5e3184ae8f2fa5::t_4db35ecbefe810 383
+iCleaner/Sources/iCleaner/HistoryModel.swift
+  s_5e3184ae8f2fa5::t_02a245105fc644 16-17,19,39,43-79,82-86
+iCleaner/Sources/CleanCore/BlockReason.swift
+  s_5e3184ae8f2fa5::t_57584b5524aac2 21-22,24,27
+iCleaner/Sources/CleanCore/ScanReport.swift
+  s_5e3184ae8f2fa5::t_57584b5524aac2 32-45,68-70
+  s_5e3184ae8f2fa5::t_62e5ff8d37443a 71-72
+iCleaner/Sources/CleanCore/Processes.swift
+  s_5e3184ae8f2fa5::t_57584b5524aac2 233,237-238,245-246,269-286,296,298
+iCleaner/docs/junk-cleaner-execution-plan-claude-20270101.md
+  s_5e3184ae8f2fa5::t_94277cee68fc84 178-179
+iCleaner/Sources/iCleaner/Theme.swift
+  s_5e3184ae8f2fa5::t_57584b5524aac2 50-61
+iCleaner/Tests/CleanCoreTests/RuleScanTests.swift
+  s_5e3184ae8f2fa5::t_94277cee68fc84 563-603
+iCleaner/Sources/CleanCore/CleanScanner.swift
+  s_5e3184ae8f2fa5::t_57584b5524aac2 226-231,274
+iCleaner/Sources/iCleaner/HistoryView.swift
+  s_5e3184ae8f2fa5::t_94277cee68fc84 29,31-43,45,69-88,100-108,110
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.4.2",
+  "base_commit_sha": "07fe11b44cf34f66ce1afbe8b1dc3d7fb3687eac",
+  "prompts": {},
+  "sessions": {
+    "s_5e3184ae8f2fa5": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "bb58a765-e7e1-47e9-bdd8-ac01b3b72a40",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Kevin <1811635+kevinchenkai@users.noreply.github.com>"
+    }
+  }
+}
