@@ -47,6 +47,18 @@ extension Int64 {
     var formattedChange: String { (self > 0 ? "+" : self < 0 ? "−" : "") + Swift.abs(self).formattedSize }
 }
 
+extension Date {
+    /// “下午3:25”“明天 上午2:30”。不足一分钟的往上算，到了写的时间就一定可以
+    var formattedMoment: String {
+        let calendar = Calendar.current
+        let minute = Date(timeIntervalSinceReferenceDate: (timeIntervalSinceReferenceDate / 60).rounded(.up) * 60)
+        let time = minute.formatted(date: .omitted, time: .shortened)
+        if calendar.isDateInToday(minute) { return time }
+        if calendar.isDateInTomorrow(minute) { return "明天 " + time }
+        return minute.formatted(date: .abbreviated, time: .shortened)
+    }
+}
+
 enum Finder {
     @MainActor static func reveal(_ path: RelativePath) {
         NSWorkspace.shared.activateFileViewerSelecting([path.components.reduce(URL.homeDirectory) { $0.appending(path: $1) }])

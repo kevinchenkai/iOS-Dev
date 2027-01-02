@@ -13,7 +13,10 @@ final class HistoryModel {
     private(set) var needsTrashAccess = false
     /// 正在放回的那一项
     private(set) var restoring: CleanHistory.Entry.ID?
+    /// 一起放回时的进度；只放一项时为 nil
+    private(set) var progress: (batch: CleanHistory.Batch.ID, done: Int, total: Int)?
     private(set) var problem: String?
+    private var isStopping = false
     private var task: Task<Void, Never>?
 
     var isRestoring: Bool { task != nil }
@@ -33,16 +36,54 @@ final class HistoryModel {
         restoring = entry.id
         task = Task {
             do { problem = Self.describe(try await CleanExecutor(environment: AppEnvironment.make()).restore(entry)) } catch { problem = CleanModel.message(for: error) }
-            await load()
-            restoring = nil
-            task = nil
+            await finish()
         }
+    }
+
+    /// 一项一项放回，每项单独核对、单独记录。有一项放不回去时继续放其余的
+    func putBackAll(_ batch: CleanHistory.Batch) {
+        let entries = batch.entries.filter(\.canRestore)
+        guard task == nil, !entries.isEmpty else { return }
+        isStopping = false
+        task = Task {
+            var problems: [String] = [], done = 0
+            for entry in entries where !isStopping {
+                restoring = entry.id
+                progress = (batch.id, done, entries.count)
+                do {
+                    let report = try await CleanExecutor(environment: AppEnvironment.make()).restore(entry)
+                    if report.items[0].outcome == .restored { done += 1 }
+                    if let text = Self.describe(report) { problems.append("\(entry.item.title) \(entry.item.name)：\(text)") }
+                    // 记录写不进去就不再往下放
+                    if report.logFailed { break }
+                } catch {
+                    // 拿不到锁、写不了记录这类问题，后面的也一样
+                    problems.append(CleanModel.message(for: error))
+                    break
+                }
+            }
+            if !problems.isEmpty { problem = (["放回了 \(done) 项，共 \(entries.count) 项。"] + problems).joined(separator: "\n") }
+            await finish()
+        }
+    }
+
+    /// 放完当前这一项再停
+    func stop() { isStopping = true }
+
+    private func finish() async {
+        await load()
+        restoring = nil
+        progress = nil
+        task = nil
     }
 
     func dismissProblem() { problem = nil }
 
-    /// 等正在放回的这一项做完
-    func finishCurrentWork() async { await task?.value }
+    /// 等正在放回的这一项做完，后面的不再放
+    func finishCurrentWork() async {
+        stop()
+        await task?.value
+    }
 
     /// 顺利放回时不用提示，返回 nil
     private static func describe(_ report: CleanReport) -> String? {

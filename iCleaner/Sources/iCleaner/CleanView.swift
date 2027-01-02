@@ -236,12 +236,14 @@ private struct RuleRow: View {
                 if result.items.allSatisfy(\.manifests.isEmpty) { return (nil, result.items.flatMap(\.reasons).first?.message ?? "无法读取") }
                 return (result.items.reduce(0) { $0 + $1.allocatedBytes }.formattedSize, result.items.allSatisfy(\.isSizeComplete) ? nil : "有内容读不到，实际更多")
             }
+            // 等一等就行的，直接说什么时候可以
+            if ready.isEmpty, let date = result.readyAfter { return (nil, "跳过 \(skipped) 项，\(date.formattedMoment) 以后可以清理") }
             // 整条规则被拦下时直接说原因，不用展开才看得到
             if !result.reasons.isEmpty {
                 let waiting = result.waitingBytes
                 return (nil, reasons(result.reasons) + (waiting > 0 ? "，退出后约可释放 \(waiting.formattedSize)" : ""))
             }
-            if ready.isEmpty { return (nil, "没有可清理的" + (skipped > 0 ? "，跳过 \(skipped) 项" : "")) }
+            if ready.isEmpty { return (nil, skipped > 0 ? "暂时没有可清理的，跳过 \(skipped) 项" : "没有可清理的") }
             return (ready.reduce(0) { $0 + $1.reclaimableBytes }.formattedSize, "\(ready.count) 项" + (skipped > 0 ? "，跳过 \(skipped) 项" : ""))
         }
     }
@@ -312,8 +314,17 @@ private struct ItemRow: View {
         switch item.state {
         case .ready: nil
         case .kept: ("lock.fill", .secondary, "保留")
-        case .blocked: ("minus.circle.fill", .orange, "跳过")
+        // 不能用减号：看着像勾选框，会以为点了就能选上
+        case .blocked: item.remedy == nil ? ("exclamationmark.circle", .secondary, "跳过") : ("clock", .secondary, "暂时跳过")
         case .reportOnly: ("eye", .secondary, "只显示")
+        }
+    }
+
+    /// 现在勾不了的，告诉用户怎样才能勾
+    private var advice: String? {
+        item.remedy.map { remedy in
+            (remedy.needsQuit ? "先退出正在使用它的程序，" : "") + (remedy.after.map { "\($0.formattedMoment) 以后" } ?? "再") + "重新扫描，就可以勾选"
+                + (remedy.after == nil ? "" : "。中间又用到的话会往后延")
         }
     }
 
@@ -362,9 +373,13 @@ private struct ItemRow: View {
                         .foregroundStyle(.secondary)
                 }
                 if !item.reasons.isEmpty {
-                    Text(item.reasons.map(\.message).joined(separator: "；"))
+                    Text((item.state == .blocked ? "跳过的原因：" : "") + item.reasons.map(\.message).joined(separator: "；"))
                         .font(.caption)
                         .foregroundStyle(.secondary)
+                }
+                if let advice {
+                    Text(advice)
+                        .font(.caption.weight(.medium))
                 }
             }
             .textSelection(.enabled)

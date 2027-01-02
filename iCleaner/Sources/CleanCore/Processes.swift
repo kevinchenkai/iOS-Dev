@@ -230,19 +230,20 @@ public enum ToolSignature: Sendable {
     private static let interpreters: Set<String> = ["node", "bun", "deno", "ruby", "bash", "sh", "zsh", "dash", "env", "java"]
     /// 这些子命令启动的服务会一直挂着，用到缓存只在刚启动时；它们再去装包时会有单独的 npm 进程
     private static let npmLaunchers: Set<String> = ["exec", "x", "run", "run-script", "start"]
+    private static let startupTime: TimeInterval = 10 * 60
 
     func matches(_ process: RunningProcess, now: Date) -> Bool {
         let name = process.name.lowercased()
-        let isInterpreter = Self.interpreters.contains(name) || name.hasPrefix("python") || name.hasPrefix("ruby")
-        // 不限位置：解释器前面可以带任意多个选项
-        let words = isInterpreter ? process.arguments.map { ($0 as NSString).lastPathComponent } : []
+        let isInterpreter = Self.isInterpreter(process)
+        let words = Self.words(process)
         func runs(_ names: Set<String>) -> Bool { names.contains(name) || words.contains(where: names.contains) }
 
         switch self {
         case .homebrew:
             return runs(["brew", "brew.sh", "brew.rb"]) || pathComponents(process.path).contains("portable-ruby")
         case .npm:
-            return isNpmBusy(process, words: words, now: now)
+            guard let isService = Self.launchesService(process, words: words) else { return false }
+            return !isService || now.timeIntervalSince(process.startedAt) < Self.startupTime
         case .pip:
             return runs(["pip", "pip3"]) || (isInterpreter && process.arguments.contains(where: Self.mentionsPip))
         case .nodeGyp:
@@ -265,7 +266,24 @@ public enum ToolSignature: Sendable {
         return names.contains(argument[argument.index(after: option)...].prefix { $0 != "." })
     }
 
-    private func isNpmBusy(_ process: RunningProcess, words: [String], now: Date) -> Bool {
+    /// npm 启动的长期服务过了启动阶段就不再算在用，返回那个时间；其他的说不准，返回 nil
+    func startupEnds(_ process: RunningProcess) -> Date? {
+        guard case .npm = self, Self.launchesService(process, words: Self.words(process)) == true else { return nil }
+        return process.startedAt + Self.startupTime
+    }
+
+    private static func isInterpreter(_ process: RunningProcess) -> Bool {
+        let name = process.name.lowercased()
+        return interpreters.contains(name) || name.hasPrefix("python") || name.hasPrefix("ruby")
+    }
+
+    /// 不限位置：解释器前面可以带任意多个选项
+    private static func words(_ process: RunningProcess) -> [String] {
+        isInterpreter(process) ? process.arguments.map { ($0 as NSString).lastPathComponent } : []
+    }
+
+    /// 启动的是不是长期服务；不是 npm 时返回 nil
+    private static func launchesService(_ process: RunningProcess, words: [String]) -> Bool? {
         let subcommand: String?
         // npm 会把自己的进程标题改成 `npm install foo`
         let title = (process.arguments.first ?? "").split(separator: " ")
@@ -275,9 +293,8 @@ public enum ToolSignature: Sendable {
             // 子命令前面有选项时分不清哪个词是子命令，按正在安装处理
             subcommand = words[index].hasPrefix("npx") ? "exec" : process.arguments.dropFirst(index + 1).first
         } else {
-            return false
+            return nil
         }
-        guard let subcommand, Self.npmLaunchers.contains(subcommand) else { return true }
-        return now.timeIntervalSince(process.startedAt) < 10 * 60
+        return subcommand.map(npmLaunchers.contains) ?? false
     }
 }

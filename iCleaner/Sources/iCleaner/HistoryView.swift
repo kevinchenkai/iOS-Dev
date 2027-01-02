@@ -26,11 +26,23 @@ struct HistoryView: View {
                 EmptyState(illustration: "empty-history", symbol: "clock.arrow.circlepath", title: "还没有清理过", text: "每次清理都会在这里留下记录。移入废纸篓的，可以从这里放回原处。") {}
             } else {
                 List {
-                    ForEach(history.batches) { batch in
+                    ForEach(Self.groups(history.batches)) { group in
                         Section {
-                            ForEach(batch.entries) { row($0) }
+                            if group.batches.count > 1 {
+                                DisclosureGroup {
+                                    ForEach(group.entries) { row($0) }
+                                } label: {
+                                    Label {
+                                        Text("放回了 \(group.entries.count) 项，共 \(group.entries.reduce(0) { $0 + $1.item.allocatedBytes }.formattedSize)")
+                                    } icon: {
+                                        Image(systemName: CleanOutcome.restored.symbol.name).foregroundStyle(CleanOutcome.restored.symbol.color)
+                                    }
+                                }
+                            } else {
+                                ForEach(group.entries) { row($0) }
+                            }
                         } header: {
-                            header(batch)
+                            header(group.batches[0])
                         }
                     }
                     if !history.damaged.isEmpty {
@@ -54,6 +66,26 @@ struct HistoryView: View {
         }
     }
 
+    private struct Group: Identifiable {
+        var batches: [CleanHistory.Batch]
+        var id: CleanHistory.Batch.ID { batches[0].id }
+        var entries: [CleanHistory.Entry] { batches.flatMap(\.entries) }
+    }
+
+    /// 每放回一项就有一份记录。挨着的、都顺利放回的合成一段，有问题的单独列出来
+    private static func groups(_ batches: [CleanHistory.Batch]) -> [Group] {
+        func isPlainRestore(_ batch: CleanHistory.Batch) -> Bool {
+            batch.kind == .restore && batch.isFinished && batch.entries.allSatisfy { $0.outcome == .restored }
+        }
+        return batches.reduce(into: []) { groups, batch in
+            if isPlainRestore(batch), let last = groups.last?.batches.last, isPlainRestore(last) {
+                groups[groups.count - 1].batches.append(batch)
+            } else {
+                groups.append(Group(batches: [batch]))
+            }
+        }
+    }
+
     private func header(_ batch: CleanHistory.Batch) -> some View {
         HStack {
             Text(batch.startedAt.formatted(date: .abbreviated, time: .shortened))
@@ -65,7 +97,17 @@ struct HistoryView: View {
                 Text("剩余空间 \(before.formattedSize) → \(after.formattedSize)")
                     .monospacedDigit()
             }
+            if let progress = model.progress, progress.batch == batch.id {
+                Text("已放回 \(progress.done) / \(progress.total)")
+                    .monospacedDigit()
+                Button("停止") { model.stop() }
+                    .help("放完当前这一项就停")
+            } else if case let count = batch.entries.count(where: \.canRestore), count > 1 {
+                Button("全部放回（\(count) 项）") { model.putBackAll(batch) }
+                    .disabled(model.isRestoring)
+            }
         }
+        .controlSize(.small)
     }
 
     private func row(_ entry: CleanHistory.Entry) -> some View {

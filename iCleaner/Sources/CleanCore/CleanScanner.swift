@@ -223,8 +223,12 @@ private struct Pass {
         if !snapshot.isComplete { reasons.append(BlockReason(.usageUnknown)) }
         // 漏掉的入口可能指向任何一个候选项，所以每条规则都要拦
         if let problem = launchers.problem { reasons.append(BlockReason(.launchersUnreadable, problem)) }
-        if let process = snapshot.processes.first(where: { process in rule.tools.contains { $0.matches(process, now: now) } }) {
-            reasons.append(BlockReason(.inUse, "\(process.name)（进程 \(process.id)）"))
+        let users = snapshot.processes.flatMap { process in rule.tools.filter { $0.matches(process, now: now) }.map { (process, $0.startupEnds(process)) } }
+        if let (process, startupEnds) = users.first {
+            // 有一个说不准什么时候用完，就不写时间
+            let ends = users.compactMap(\.1)
+            let name = startupEnds == nil ? process.name : "npm 刚启动的服务"
+            reasons.append(BlockReason(.inUse, "\(name)（进程 \(process.id)）", clearsAt: ends.count == users.count ? ends.max() : nil))
         }
         if let app = rule.apps.first(where: { app in snapshot.processes.contains { $0.belongs(toApp: app) } }) {
             reasons.append(BlockReason(.appRunning, app))
@@ -267,7 +271,7 @@ private struct Pass {
             reasons.append(BlockReason(.inUse, "\(process.name)（进程 \(process.id)）"))
         }
         if let latest = manifests.map(\.latestChange).max(), latest.date > idleSince {
-            reasons.append(BlockReason(.changedRecently))
+            reasons.append(BlockReason(.changedRecently, clearsAt: latest.date + now.timeIntervalSince(idleSince)))
         }
         reasons += ruleReasons
         return item(reasons.isEmpty && !manifests.isEmpty ? .ready : .blocked, reasons, manifests)

@@ -29,6 +29,20 @@ public struct ScanItem: Identifiable, Sendable {
     /// 为 false 时大小只是已读到的部分，或者根本没有统计
     public var isSizeComplete: Bool { !manifests.isEmpty && manifests.allSatisfy(\.isComplete) }
     public var latestChange: Date? { manifests.map(\.latestChange).max()?.date }
+
+    /// 跳过的项要怎样才能清理：先退出相关程序，或者等到某个时间，或者两样都要
+    public struct Remedy: Equatable, Sendable {
+        public let needsQuit: Bool
+        public let after: Date?
+    }
+
+    /// 有一个原因不是等一等或退出程序就能解决的，就是 nil
+    public var remedy: Remedy? {
+        guard state == .blocked, !reasons.isEmpty else { return nil }
+        let lasting = reasons.filter { $0.clearsAt == nil }
+        guard lasting.allSatisfy({ [.appRunning, .inUse].contains($0.code) }) else { return nil }
+        return Remedy(needsQuit: !lasting.isEmpty, after: reasons.compactMap(\.clearsAt).max())
+    }
 }
 
 public struct RuleResult: Identifiable, Sendable {
@@ -49,6 +63,11 @@ public struct RuleResult: Identifiable, Sendable {
         guard !reasons.isEmpty, reasons.allSatisfy({ [.appRunning, .inUse].contains($0.code) }) else { return 0 }
         return items.filter { $0.state == .blocked && $0.reasons == reasons }.reduce(0) { $0 + $1.reclaimableBytes }
     }
+}
+
+extension RuleResult {
+    /// 跳过的项里，什么都不用做、等一等就能清理的，最早是什么时候
+    public var readyAfter: Date? { items.compactMap { $0.remedy.flatMap { $0.needsQuit ? nil : $0.after } }.min() }
 }
 
 public struct ScanReport: Sendable {

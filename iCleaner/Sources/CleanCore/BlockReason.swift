@@ -18,10 +18,13 @@ public struct BlockReason: Hashable, Sendable {
 
     public let code: Code
     public let detail: String?
+    /// 只要不再有新的变动，到这个时间就不再是问题。说不准的为 nil
+    public let clearsAt: Date?
 
-    public init(_ code: Code, _ detail: String? = nil) {
+    public init(_ code: Code, _ detail: String? = nil, clearsAt: Date? = nil) {
         self.code = code
         self.detail = detail
+        self.clearsAt = clearsAt
     }
 
     public var message: String {

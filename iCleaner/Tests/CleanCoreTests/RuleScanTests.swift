@@ -560,6 +560,47 @@ import Testing
         #expect(ToolSignature.npm.matches(process, now: now) == busy)
     }
 
+    /// 只差等一等的，要说得出什么时候可以；到了那个时间真的可以
+    @Test func waitingItemsSayWhen() async throws {
+        try fake.file(".npm/_cacache/x")
+        func server(minutesAgo: Double, hoursLater: Double) -> RunningProcess {
+            RunningProcess(id: 7, path: "/opt/homebrew/bin/node", arguments: ["npm exec some-mcp@1.0"], startedAt: Date().addingTimeInterval(hoursLater * 3600 - minutesAgo * 60))
+        }
+        // 刚变动过：缓存要等 1 小时
+        let fresh = try await fake.scanner(hoursLater: 0.5).scan("npm-cacache"), item = try #require(fresh["_cacache"])
+        let changed = try #require(item.latestChange)
+        #expect(item.remedy == .init(needsQuit: false, after: changed + 3600))
+        #expect(fresh.readyAfter == changed + 3600)
+        #expect(try await fake.scanner(hoursLater: 1.01).scan("npm-cacache")["_cacache"]?.state == .ready)
+
+        // 服务刚启动 4 分钟：再过 6 分钟；和上面的同时存在时取晚的那个
+        let starting = try await fake.scanner(processes: [server(minutesAgo: 4, hoursLater: 5)], hoursLater: 5).scan("npm-cacache")
+        #expect(starting["_cacache"]?.codes == [.inUse])
+        let wait = try #require(starting.readyAfter).timeIntervalSinceNow - 5 * 3600
+        #expect(abs(wait - 6 * 60) < 30)
+        #expect(starting.reasons[0].message == "正在使用：npm 刚启动的服务（进程 7）")
+        let both = try await fake.scanner(processes: [server(minutesAgo: 1, hoursLater: 0.9)], hoursLater: 0.9).scan("npm-cacache")
+        #expect(both["_cacache"]?.codes.count == 2)
+        #expect(abs(try #require(both.readyAfter).timeIntervalSinceNow - 0.9 * 3600 - 9 * 60) < 30)
+    }
+
+    /// 说不准什么时候用完的，不能写时间
+    @Test func unpredictableUseHasNoTime() async throws {
+        try fake.file(".npm/_cacache/x")
+        func process(_ id: Int32, _ title: String) -> RunningProcess {
+            RunningProcess(id: id, path: "/opt/homebrew/bin/node", arguments: [title], startedAt: Date().addingTimeInterval(48 * 3600 - 60))
+        }
+        for running in [[process(1, "npm install x")], [process(2, "npm exec some-mcp"), process(1, "npm install x")]] {
+            let result = try await fake.scanner(processes: running).scan("npm-cacache")
+            #expect(result["_cacache"]?.remedy == .init(needsQuit: true, after: nil))
+            #expect(result.readyAfter == nil)
+        }
+        // 查不全谁在用、里面有问题的，等也没用
+        #expect(try await fake.scanner(processesComplete: false).scan("npm-cacache")["_cacache"]?.remedy == nil)
+        #expect(mkfifo(fake.path(".npm/_cacache/pipe"), 0o600) == 0)
+        #expect(try await fake.scanner(hoursLater: 0.5).scan("npm-cacache")["_cacache"]?.remedy == nil)
+    }
+
     @Test(arguments: [
         (ToolSignature.pip, "/usr/bin/python3", ["python3", "-I", "-u", "-m", "pip", "install", "x"], true),
         (.pip, "/usr/bin/python3.14", ["python3.14", "/x/bin/pip3.14", "install"], true),
