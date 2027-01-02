@@ -1,0 +1,55 @@
+iCleaner/Sources/CleanCore/CleanExecutor.swift
+  s_5e3184ae8f2fa5::t_99e34ec8c4d4a8 17-19,155,197-198,201-202,264-265,271,530-531,533
+  s_5e3184ae8f2fa5::t_223acd8b442238 42-43,150,532
+iCleaner/Sources/iCleaner/ConfirmSheet.swift
+  s_5e3184ae8f2fa5::t_223acd8b442238 119
+iCleaner/Sources/CleanCore/CleanScanner.swift
+  s_5e3184ae8f2fa5::t_99e34ec8c4d4a8 118,189,197-198,202-210,212-213,215
+iCleaner/docs/junk-cleaner-execution-plan-claude-20270101.md
+  s_5e3184ae8f2fa5::t_223acd8b442238 203
+  s_5e3184ae8f2fa5::t_4a0823d34c1659 3,141,143,149,218
+iCleaner/Sources/CleanCore/CandidateSelection.swift
+  s_5e3184ae8f2fa5::t_99e34ec8c4d4a8 54-55,203-204,229-232
+  s_5e3184ae8f2fa5::t_8660b6bc82b800 233
+iCleaner/Sources/iCleaner/CleanView.swift
+  s_5e3184ae8f2fa5::t_223acd8b442238 65-66
+iCleaner/Tests/CleanCoreTests/CleanExecutorTests.swift
+  s_5e3184ae8f2fa5::t_223acd8b442238 798,805-809,815,822,824-826
+  s_5e3184ae8f2fa5::t_99e34ec8c4d4a8 564-595,605-634,793-797,799-804,810-814,816-821,823,1120-1144
+  s_5e3184ae8f2fa5::t_cb5b9f056f46bf 596-604
+  s_5e3184ae8f2fa5::t_ef294639b89fda 1145
+iCleaner/Sources/iCleaner/CleanModel.swift
+  s_5e3184ae8f2fa5::t_223acd8b442238 47-48,147
+iCleaner/docs/reviews/M3-response5-claude-20270101.md
+  s_5e3184ae8f2fa5::t_4a0823d34c1659 1-35
+iCleaner/AGENTS.md
+  s_5e3184ae8f2fa5::t_4a0823d34c1659 23-24
+iCleaner/docs/reviews/M3-review5-codex-20270101.md
+  s_dadb89a30f1039::t_707998a0240ff7 1-85
+iCleaner/Sources/CleanCore/AuditLog.swift
+  s_5e3184ae8f2fa5::t_99e34ec8c4d4a8 207,210,213-214,273,306-307,311-323
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.4.2",
+  "base_commit_sha": "08a2b9812136118825ee9e856dcf397a41b3b984",
+  "prompts": {},
+  "sessions": {
+    "s_5e3184ae8f2fa5": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "bb58a765-e7e1-47e9-bdd8-ac01b3b72a40",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Kevin <1811635+kevinchenkai@users.noreply.github.com>"
+    },
+    "s_dadb89a30f1039": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2d151-d1e4-7380-bc27-82f860e12478",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "Kevin <1811635+kevinchenkai@users.noreply.github.com>"
+    }
+  }
+}
