@@ -204,14 +204,14 @@ public struct CleanHistory: Sendable {
     public static func load(from home: HomeDirectory) throws -> CleanHistory {
         let folder: AppFolder
         do { folder = try AppFolder(existingIn: home) } catch FileSystemError.notFound { return .empty }
-        var batches: [Batch] = [], damaged: [String] = [], isAllReadable = true
+        var batches: [Batch] = [], damaged: [String] = [], used: [Int?] = []
         for log in try folder.logs() {
             let data = try? log.read()
-            if data == nil { isAllReadable = false }
+            used.append(data.flatMap(usedSequence))
             if let batch = data.flatMap({ batch(log.name, $0) }) { batches.append(batch) } else { damaged.append(log.name) }
         }
-        // 下面判为损坏的也用过号，所以先算
-        let next = (batches.map(\.sequence).max() ?? 0) + 1
+        // 有一份说不清用了几号，就不知道下一个是几号
+        let next = used.contains(nil) ? nil : (used.compactMap(\.self).max() ?? 0) + 1
 
         // 批次号重复就说不清先后，都不认
         let repeated = Dictionary(grouping: batches, by: \.sequence).filter { $0.value.count > 1 }
@@ -270,7 +270,7 @@ public struct CleanHistory: Sendable {
                 batches[batch].entries[index] = entry
             }
         }
-        return CleanHistory(batches: batches, damaged: damaged, nextSequence: isAllReadable && sequences.contains(next) ? next : nil)
+        return CleanHistory(batches: batches, damaged: damaged, nextSequence: next.flatMap { sequences.contains($0) ? $0 : nil })
     }
 
     private static func summary(_ places: [Whereabouts]) -> String {
@@ -303,14 +303,24 @@ public struct CleanHistory: Sendable {
 
     static func isLog(_ name: String, _ data: Data) -> Bool { batch(name, data) != nil }
 
-    /// 还原一批。前后必须完全对得上，有一处矛盾就整份不认：之后会按里面的位置去看磁盘、放回东西
-    private static func batch(_ name: String, _ data: Data) -> Batch? {
+    /// 写完整的各行，读不懂的为 nil。写到一半断电时，最后一行可能不完整，前面的仍然有效
+    private static func lines(_ data: Data) -> [AuditLine?] {
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
-        // 写到一半断电时，最后一行可能不完整，前面的仍然有效
         let lines = data.split(separator: UInt8(ascii: "\n"))
-        let complete = data.last == UInt8(ascii: "\n") ? lines[...] : lines.dropLast()
-        let parsed = complete.compactMap { try? decoder.decode(AuditLine.self, from: $0) }
+        return (data.last == UInt8(ascii: "\n") ? lines[...] : lines.dropLast()).map { try? decoder.decode(AuditLine.self, from: $0) }
+    }
+
+    /// 这份日志用掉的批次号，只看计划那一行：后面坏了也算用过，否则修好之后会撞号。
+    /// 一行都没写完整的还没开始动手，没用过号，为 0；计划读不懂时说不清，为 nil
+    private static func usedSequence(_ data: Data) -> Int? {
+        guard let plan = lines(data).first else { return 0 }
+        return plan?.event == .plan ? plan?.sequence : nil
+    }
+
+    /// 还原一批。前后必须完全对得上，有一处矛盾就整份不认：之后会按里面的位置去看磁盘、放回东西
+    private static func batch(_ name: String, _ data: Data) -> Batch? {
+        let complete = lines(data), parsed = complete.compactMap(\.self)
         guard parsed.count == complete.count, let plan = parsed.first, plan.event == .plan, let items = plan.items, let kind = plan.kind,
               let sequence = plan.sequence, sequences.contains(sequence),
               let named = AppFolder.date(ofLog: name), abs(plan.time.timeIntervalSince(named)) <= 1,

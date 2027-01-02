@@ -62,6 +62,8 @@ private struct SelectionBar: View {
                     .foregroundStyle(chosen.isEmpty ? .secondary : .primary)
             }
             Spacer()
+            Button("全不选") { clean.deselect(items) }
+                .disabled(items.isEmpty)
             Button("清理…") { clean.rehearse(items) }
                 .buttonStyle(.borderedProminent)
                 .disabled(items.isEmpty)

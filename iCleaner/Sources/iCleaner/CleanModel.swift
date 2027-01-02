@@ -44,6 +44,8 @@ final class CleanModel {
 
     func select(_ item: ScanItem, _ isOn: Bool) { choices[item.id] = isOn }
 
+    func deselect(_ items: [ScanItem]) { for item in items { choices[item.id] = false } }
+
     func selection(in report: ScanReport) -> [ScanItem] {
         report.results.flatMap { result in result.items.filter { isSelected($0, tier: result.rule.tier) } }
     }
@@ -142,6 +144,6 @@ enum AppEnvironment {
     /// 没有“完全磁盘访问权限”时用不了废纸篓
     static func hasTrashAccess() -> Bool { (try? CleanExecutor(environment: make()).hasTrashAccess) ?? true }
 
-    /// 评审通过之前，真实主目录只能演练
+    /// 一种处理方式都没放行时，真实主目录只能演练
     static let canCleanForReal = (try? CleanExecutor(environment: make()).canCleanForReal) ?? false
 }

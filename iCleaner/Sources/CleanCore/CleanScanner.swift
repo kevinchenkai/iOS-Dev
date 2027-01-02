@@ -115,7 +115,7 @@ public struct CleanScanner: Sendable {
     func lastMomentProblem(with item: ScanItem) throws -> BlockReason? {
         guard let rule = RuleCatalog.all.first(where: { $0.id == item.ruleID }) else { return BlockReason(.changedSinceScan) }
         let pass = Pass(environment: environment)
-        return try pass.useProblem(rule, item.paths) ?? pass.selectionProblem(rule, item.name)
+        return try pass.useProblem(rule, item.paths) ?? pass.selectionProblem(rule, item)
     }
 }
 
@@ -186,7 +186,7 @@ private struct Pass {
         now.addingTimeInterval(-Double(config.minIdleHours[rule.id] ?? rule.minIdleHours) * 3600)
     }
 
-    private func select(_ rule: CleanRule, _ root: DirectoryHandle) throws -> Selection {
+    private func select(_ rule: CleanRule, _ root: DirectoryHandle, inProgress: ScanItem? = nil) throws -> Selection {
         try CandidateSelector(
             rule: rule,
             root: root,
@@ -194,20 +194,25 @@ private struct Pass {
             launchers: launchers,
             gradleProjects: gradleProjects.value,
             keepLatest: config.keepLatest[rule.id] ?? rule.keepLatest,
-            idleSince: idleSince(rule)
+            idleSince: idleSince(rule),
+            inProgress: inProgress
         ).select()
     }
 
-    /// 规则现在还会不会选它。一组里前面的已经移走时，规则列不出这一项，这里不算问题，内容另有核对。
-    /// Gradle 不查：要扫描整个 `~/Work`，反而把核对和动手隔得更开
-    func selectionProblem(_ rule: CleanRule, _ name: String) throws -> BlockReason? {
-        if case .gradleUnused = rule.selector { return nil }
-        if case .gradleInUse = rule.selector { return nil }
-        let selection = try select(rule, home.handle.openDescendant(rule.root.components))
+    /// 规则现在还会不会选它，列不出来就是有变化。
+    /// 重新选择要花时间，会让刚读的进程列表过时，所以只用在结果会受其他条目影响的规则上：
+    /// 只按名称认的，是不是同一个东西另有核对；Gradle 要扫描整个 `~/Work`，隔得太开。
+    func selectionProblem(_ rule: CleanRule, _ item: ScanItem) throws -> BlockReason? {
+        switch rule.selector {
+        case .children, .nested, .launcherFiles, .gradleUnused, .gradleInUse: return nil
+        case .byRecency, .claudeVersions, .cursorVersions, .grokVersions: break
+        }
+        let selection = try select(rule, home.handle.openDescendant(rule.root.components), inProgress: item)
         if let reason = selection.ruleReasons.first { return reason }
-        return switch selection.candidates.first(where: { $0.name == name })?.verdict {
+        return switch selection.candidates.first(where: { $0.name == item.name })?.verdict {
+        case .candidate: nil
         case .kept(let reason), .blocked(let reason): reason
-        case .candidate, nil: nil
+        case nil: BlockReason(.changedSinceScan)
         }
     }
 

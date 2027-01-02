@@ -116,7 +116,7 @@ struct ConfirmSheet: View {
                     .disabled(model.isStopping)
             case .confirming(let report):
                 if !AppEnvironment.canCleanForReal {
-                    Label("演练完成。真实清理要等评审通过后才开放。", systemImage: "lock.fill")
+                    Label("演练完成。真实清理还没有开放。", systemImage: "lock.fill")
                         .foregroundStyle(.secondary)
                 }
                 Spacer()

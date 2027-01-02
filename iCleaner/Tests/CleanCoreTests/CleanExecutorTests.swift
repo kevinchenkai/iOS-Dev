@@ -561,6 +561,77 @@ import Testing
         #expect(try trashNames().isEmpty)
     }
 
+    /// 版本链接已经移走、实体还没移的时候有变化：实体仍按原来的版本判断，不能跟着移走
+    @Test(arguments: ["downgrade", "pin", "reinstall"]) func changeBetweenGroupMovesRollsBack(_ change: String) async throws {
+        try claudeVersions()
+        try fake.program("\(Self.versions)/bundles/2.1.4@abc/bin/claude")
+        try fake.link("\(Self.versions)/2.1.4", to: "bundles/2.1.4@abc/bin/claude")
+        try FileManager.default.removeItem(atPath: fake.path(".local/bin/claude"))
+        try fake.link(".local/bin/claude", to: fake.path("\(Self.versions)/2.1.4"))
+        let items = try await ready("claude-cli-versions").filter { $0.name == "2.1.2" }
+        #expect(items.first?.paths.count == 2)
+        let once = Once(), fake = fake, target = "bundles/2.1.2@abc/bin/claude"
+        let report = try await executor { step in
+            guard case .moved = step else { return }
+            once {
+                switch change {
+                case "downgrade": try Self.switchLauncher(fake)
+                case "pin": try fake.link("\(Self.versions)/pinned", to: target)
+                default: try fake.link("\(Self.versions)/2.1.2", to: target)
+                }
+            }
+        }.run(items, mode: .real)
+        #expect(exists("\(Self.versions)/2.1.2") && exists("\(Self.versions)/\(target)"))
+        if change == "reinstall" {
+            // 原位置已经有了重新装的，移走的那个放不回去，要如实说
+            #expect(report.items.map(\.outcome) == [.partial])
+            #expect(try trashNames() == ["Claude CLI 旧版本 2.1.2"])
+        } else {
+            let reason = BlockReason(change == "pin" ? .sharedBundle : .newerThanCurrent)
+            #expect(report.items.map(\.outcome) == [.failed] && report.items[0].message == reason.message + "，已恢复原状")
+            #expect(try trashNames().isEmpty)
+        }
+    }
+
+    /// 规则列不出这一项了，就是有变化，不能当作没问题
+    @Test func missingCandidateIsAProblem() async throws {
+        try claudeVersions()
+        let item = try #require(try await ready("claude-cli-versions").first), scanner = fake.scanner()
+        #expect(try scanner.lastMomentProblem(with: item) == nil)
+        for path in item.paths { try FileManager.default.removeItem(atPath: fake.path(path.components.joined(separator: "/"))) }
+        #expect(try scanner.lastMomentProblem(with: item)?.code == .changedSinceScan)
+    }
+
+    /// 直接删除前，最后一次查完进程就不能再去列整个目录：东西多的时候很慢，这期间工具可能已经启动。
+    /// 列目录会更新它的访问时间，据此判断
+    @Test(arguments: [
+        ("homebrew-downloads", "Library/Caches/Homebrew/downloads", String(repeating: "a", count: 64) + "--x.tar.gz"),
+        ("npm-cacache", ".npm", "_cacache/x"), ("pip-http", "Library/Caches/pip", "http/x"), ("node-gyp-headers", "Library/Caches/node-gyp", "22.1.0/x"),
+    ]) func nothingIsListedAfterTheLastProcessCheck(_ rule: String, root: String, file: String) async throws {
+        try fake.file("\(root)/\(file)")
+        let items = try await ready(rule), path = fake.path(root)
+        #expect(items.count == 1)
+        @Sendable func accessed() -> Int { var st = stat(); return lstat(path, &st) == 0 ? st.st_atimespec.tv_sec : -1 }
+        #expect(accessed() > 1000)
+        let processes = ChangingProcesses(), times = Events()
+        var environment = fake.environment()
+        environment.processes = processes
+        var executor = CleanExecutor(environment: environment)
+        executor.onStep = { step in
+            switch step {
+            case .ready:
+                processes.onNextSnapshot {
+                    var old = [timeval(tv_sec: 1000, tv_usec: 0), timeval(tv_sec: Int(Date().timeIntervalSince1970), tv_usec: 0)]
+                    utimes(path, &old)
+                }
+            case .removing: times.add("\(accessed())")
+            default: break
+            }
+        }
+        #expect(try await executor.run(items, mode: .real).items.map(\.outcome) == [.deleted])
+        #expect(times.all.first == "1000")
+    }
+
     /// 核对期间 Cursor 开始安装新版本：整条规则都要停
     @Test func installDuringTheCheckStopsTheItem() async throws {
         let root = ".local/share/cursor-agent"
@@ -719,9 +790,40 @@ import Testing
         #expect(try await executor().run(items, mode: .real).items.map(\.outcome) == [.skipped])
     }
 
-    /// 评审通过之前，真实主目录只能演练
-    @Test func realHomeIsNotReleased() throws {
-        #expect(!CleanExecutor.isReleasedForRealHome)
+    /// 真实主目录只放行一条移入废纸篓的规则：其余的演练不通过，绕过演练直接执行也不动
+    @Test func realHomeOnlyAllowsReleasedRules() async throws {
+        #expect(CleanExecutor.releasedForRealHome == ["cursor-agent-versions"])
+        #expect(RuleCatalog.all.filter { CleanExecutor.releasedForRealHome.contains($0.id) }.map(\.action) == [.trash])
+        let root = ".local/share/cursor-agent/versions", update = "Library/Caches/com.microsoft.VSCode.ShipIt/update.abc"
+        try npmCache()
+        try fake.file("\(update)/x")
+        try fake.program("\(root)/2026.10.16-bbb/cursor-agent")
+        try fake.link(".local/bin/cursor-agent", to: fake.path("\(root)/2026.10.16-bbb/cursor-agent"))
+        try fake.file("\(root)/.2026.11.11-ccc/x")
+        let items = try await ready("npm-cacache", "cursor-agent-versions", "shipit-vscode")
+        #expect(items.map(\.ruleID) == ["npm-cacache", "cursor-agent-versions", "shipit-vscode"] && items[1].name == ".2026.11.11-ccc")
+        var executor = executor { if case .removing(let path) = $0 { Issue.record("不该删除 \(path)") } }
+        executor.treatsAsRealHome = true
+        #expect(executor.canCleanForReal)
+
+        let rehearsal = try await executor.run(items)
+        #expect(rehearsal.items.map(\.outcome) == [.skipped, .wouldClean, .skipped])
+        #expect(rehearsal.items[0].message == "这一类还没有开放真实清理")
+        func others() -> [String: String] { fake.contents().filter { $0.key.contains("/.npm") || $0.key.contains("ShipIt") || $0.key.contains("-bbb") } }
+        let before = others()
+        #expect(before.count > 8)
+        let report = try await executor.run(items, mode: .real)
+        #expect(report.items.map(\.outcome) == [.skipped, .trashed, .skipped])
+        #expect(others() == before && !exists("\(root)/.2026.11.11-ccc"))
+        for item in [items[0], items[2]] { #expect(try await executor.run([item], mode: .real).items.map(\.outcome) == [.skipped]) }
+        #expect(others() == before)
+
+        let entry = try #require(try CleanHistory.load(from: fake.home).batches.flatMap(\.entries).first { $0.recovery == .possible })
+        #expect(try await executor.restore(entry).items.map(\.outcome) == [.restored])
+        #expect(exists("\(root)/.2026.11.11-ccc/x"))
+    }
+
+    @Test func realHomeIsRecognized() throws {
         #expect(!executor().isRealHome)
         let real = CleanScanner.Environment(home: try HomeDirectory(), launcherDirectories: [], processes: FakeProcesses(result: ProcessSnapshot(processes: [], isComplete: false)))
         #expect(CleanExecutor(environment: real).isRealHome)
@@ -1013,6 +1115,32 @@ import Testing
         #expect(try logNames() == [entry.batch])
         chmod(path, 0o600)
         #expect(try await executor.restore(entry).items[0].outcome == .restored)
+    }
+
+    /// 日志后面坏了，批次号也算用过：修好之后，新旧两份都还能用
+    @Test func damagedLogKeepsItsNumber() async throws {
+        let first = try await trashed(), path = Self.logs + "/" + first.batch
+        let text = try String(contentsOfFile: fake.path(path), encoding: .utf8)
+        try fake.text(path, text + "坏的一行\n")
+        #expect(try CleanHistory.load(from: fake.home).damaged == [first.batch])
+        try fake.file("\(Self.root)/update.new/x")
+        let second = try await trashed()
+        try fake.text(path, text)
+        let history = try CleanHistory.load(from: fake.home)
+        #expect(history.damaged.isEmpty && history.entry(first.id)?.canRestore == true && history.entry(second.id)?.canRestore == true)
+    }
+
+    /// 计划那一行读不懂，就说不清用了几号，不开始；一行都没写完的还没动过手，不影响
+    @Test(arguments: [("坏的一行\n", true), (#"{"event":"plan""#, false), ("", false)]) func unknownNumberStopsNewBatches(_ text: String, stops: Bool) async throws {
+        try fake.directory(Self.logs)
+        try fake.text(Self.logs + "/2027-01-01-000000-abcdef01.jsonl", text)
+        let items = try await fake.scanner().scan("shipit-vscode").items
+        if stops {
+            await #expect(throws: CleanExecutor.StartError.logUnavailable) { try await executor.run(items, mode: .real) }
+            #expect(exists("\(Self.root)/update.abc/x"))
+        } else {
+            #expect(try await executor.run(items, mode: .real).items.map(\.outcome) == [.trashed])
+        }
     }
 
     /// 两个更新包互为硬链接，分两次清理：是两个名称，各自都要能放回

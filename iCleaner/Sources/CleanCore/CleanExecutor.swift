@@ -14,9 +14,9 @@ public struct CleanExecutor: Sendable {
         case real
     }
 
-    /// 真实主目录的开关。两方评审通过、轮到用户验收时才改成 true（方案 6.2），在那之前只能演练。
-    /// 临时目录里的假数据不受影响。
-    public static let isReleasedForRealHome = false
+    /// 真实主目录放行的规则，没放行的连演练都不通过。临时目录里的假数据不受影响。
+    /// 其余的要等两方评审通过、用户同意后才能加进来，直接删除的还要单独验收（方案 6.2）。
+    static let releasedForRealHome: Set<String> = ["cursor-agent-versions"]
 
     public enum StartError: Error, Equatable {
         case notReleased
@@ -39,6 +39,8 @@ public struct CleanExecutor: Sendable {
     private var home: HomeDirectory { environment.home }
     var onStep: @Sendable (Step) -> Void = { _ in }
     var makeLog: (@Sendable (Date) throws -> any AuditSink)?
+    /// 供测试把假主目录当作真实的，只会更严
+    var treatsAsRealHome = false
 
     public init(environment: CleanScanner.Environment) {
         self.environment = environment
@@ -145,11 +147,12 @@ public struct CleanExecutor: Sendable {
         throw Refusal("设置正在被修改，请稍后再试")
     }
 
-    /// 只认规则表里的分档
+    /// 只认规则表里的分档。演练和动手都从这里决定处理方式，没放行的到不了后面
     private func action(for item: ScanItem) throws -> CleanAction {
         guard let rule = RuleCatalog.all.first(where: { $0.id == item.ruleID }), rule.action != .reportOnly, !item.manifests.isEmpty else {
             throw Refusal("这一项不能清理")
         }
+        guard !isRestricted || Self.releasedForRealHome.contains(rule.id) else { throw Refusal("这一类还没有开放真实清理") }
         return rule.action
     }
 
@@ -191,10 +194,12 @@ public struct CleanExecutor: Sendable {
     }
 
     /// 核对内容要花时间，这期间可能有人启动了程序、切换了版本，手动编辑配置又不会等锁，
-    /// 所以每次动手前一刻都要再问一次。位置放在最后确认，前面几步也要花时间
-    private func lastCheck(_ item: ScanItem, _ target: Target, _ config: RuleConfig) throws {
+    /// 所以每次动手前一刻都要再问一次。位置放在最后确认，前面几步也要花时间。`moved` 是这一组里已经移走的
+    private func lastCheck(_ item: ScanItem, _ target: Target, _ config: RuleConfig, moved: ArraySlice<Target> = []) throws {
         if let problem = try CleanScanner(environment: environment).lastMomentProblem(with: item) { throw Refusal(problem.message) }
         try checkConfig(config)
+        // 移走的又出现了，说明有程序在重新安装，剩下的可能正要用到
+        for other in moved where try !isFree(EntryPlace(other.parent, other.name)) { throw FileSystemError.changed(other.parent.path) }
         try confirmParent(target)
         guard try target.parent.metadata(target.name) == target.node else { throw FileSystemError.changed(target.parent.path) }
     }
@@ -256,13 +261,14 @@ public struct CleanExecutor: Sendable {
     }
 
     private func trash(_ item: ScanItem, _ targets: [Target], moves: [AuditLine.Move], _ config: RuleConfig) -> Outcome {
-        let steps = zip(targets, moves).map { target, move in
+        let steps = zip(targets.indices, moves).map { index, move in
+            let target = targets[index]
             let destination = EntryPlace.trash(of: home, move.trashName)
             return Relocation(
                 move: move, node: target.node, path: target.manifest.target, source: EntryPlace(target.parent, target.name), destination: destination,
                 // 移前一个的时候，这一个里面可能又变了，所以轮到谁就把谁整棵再核对一遍
                 confirm: { _ = try prepare(target.manifest, config) },
-                isAllowed: { try lastCheck(item, target, config) },
+                isAllowed: { try lastCheck(item, target, config, moved: targets.prefix(index)) },
                 // 核对和移动之间还有极短的空隙，移过去之后，原来的位置和里面的内容都要再核对
                 verify: {
                     try confirmParent(target)
@@ -521,7 +527,10 @@ public struct CleanExecutor: Sendable {
         return try await body(batch)
     }
 
-    public var canCleanForReal: Bool { Self.isReleasedForRealHome || !isRealHome }
+    /// 只能清理放行的规则
+    private var isRestricted: Bool { isRealHome || treatsAsRealHome }
+
+    public var canCleanForReal: Bool { !isRestricted || !Self.releasedForRealHome.isEmpty }
 
     /// 有没有权限使用废纸篓。因为别的原因用不了时，演练会说明
     public var hasTrashAccess: Bool {

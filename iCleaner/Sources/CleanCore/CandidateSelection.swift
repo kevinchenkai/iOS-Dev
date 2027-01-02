@@ -51,6 +51,8 @@ struct CandidateSelector {
     let gradleProjects: () throws -> GradleProjects
     let keepLatest: Int
     let idleSince: Date
+    /// 正在处理的那一项。一组里前面的可能已经移走，剩下的仍按原来的版本判断
+    var inProgress: ScanItem?
 
     func select() throws -> Selection {
         switch rule.selector {
@@ -198,7 +200,8 @@ struct CandidateSelector {
         let bundles = try bundlesDirectory()
         let users = try linkUsers(bundles: bundles)
 
-        for name in try entries(root) {
+        let names = try entries(root)
+        for name in names {
             if let bundles, normalizedName(name) == "bundles", try root.metadata(name).id == bundles.node.id { continue }
             guard let version = ToolVersion.semantic(name) else {
                 selection.candidates.append(.blocked(name, .unrecognizedName))
@@ -222,6 +225,11 @@ struct CandidateSelector {
             } else {
                 selection.candidates.append(.blocked(name, .unrecognizedName))
             }
+        }
+        // 版本链接已经移走，只剩实体：版本和名额照旧，再看有没有别人在用它
+        if let item = inProgress, item.paths.count == 2, !names.contains(item.name), let version = ToolVersion.semantic(item.name),
+           let bundle = try? bundles?.metadata(item.paths[1].components.last!).id {
+            versions.append(InstalledVersion(name: item.name, version: version, targets: [], items: users.items(bundle).union([item.name]), program: bundle))
         }
         retain(versions, users: users, into: &selection)
 
