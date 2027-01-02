@@ -1,0 +1,25 @@
+iCleaner/AGENTS.md
+  s_5e3184ae8f2fa5::t_6e168ad6aee35f 61
+iCleaner/Resources/Info.plist
+  s_5e3184ae8f2fa5::t_dfb7915bf6bcc2 13-14
+iCleaner/docs/junk-cleaner-execution-plan-claude-20270101.md
+  s_5e3184ae8f2fa5::t_6e168ad6aee35f 3,179
+iCleaner/scripts/build.sh
+  s_5e3184ae8f2fa5::t_dfb7915bf6bcc2 17-20
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.4.2",
+  "base_commit_sha": "27edf3db5f0dc31caed9e8512061a4d53ab1c2fc",
+  "prompts": {},
+  "sessions": {
+    "s_5e3184ae8f2fa5": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "bb58a765-e7e1-47e9-bdd8-ac01b3b72a40",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Kevin <1811635+kevinchenkai@users.noreply.github.com>"
+    }
+  }
+}
