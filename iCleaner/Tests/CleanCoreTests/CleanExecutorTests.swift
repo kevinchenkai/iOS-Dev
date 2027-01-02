@@ -790,37 +790,32 @@ import Testing
         #expect(try await executor().run(items, mode: .real).items.map(\.outcome) == [.skipped])
     }
 
-    /// 真实主目录只放行一条移入废纸篓的规则：其余的演练不通过，绕过演练直接执行也不动
-    @Test func realHomeOnlyAllowsReleasedRules() async throws {
-        #expect(CleanExecutor.releasedForRealHome == ["cursor-agent-versions"])
-        #expect(RuleCatalog.all.filter { CleanExecutor.releasedForRealHome.contains($0.id) }.map(\.action) == [.trash])
-        let root = ".local/share/cursor-agent/versions", update = "Library/Caches/com.microsoft.VSCode.ShipIt/update.abc"
+    /// 真实主目录只放行移入废纸篓的规则：直接删除的演练不通过，绕过演练直接执行也不动
+    @Test func realHomeOnlyAllowsTrash() async throws {
+        #expect(CleanExecutor.releasedForRealHome == Set(RuleCatalog.all.filter { $0.tier == .leftovers || $0.tier == .yourCall }.map(\.id)))
+        #expect(CleanExecutor.releasedForRealHome.isDisjoint(with: ["homebrew-downloads", "npm-cacache", "pip-http", "node-gyp-headers"]))
+        let update = "Library/Caches/com.microsoft.VSCode.ShipIt/update.abc"
         try npmCache()
         try fake.file("\(update)/x")
-        try fake.program("\(root)/2026.10.16-bbb/cursor-agent")
-        try fake.link(".local/bin/cursor-agent", to: fake.path("\(root)/2026.10.16-bbb/cursor-agent"))
-        try fake.file("\(root)/.2026.11.11-ccc/x")
-        let items = try await ready("npm-cacache", "cursor-agent-versions", "shipit-vscode")
-        #expect(items.map(\.ruleID) == ["npm-cacache", "cursor-agent-versions", "shipit-vscode"] && items[1].name == ".2026.11.11-ccc")
+        let items = try await ready("npm-cacache", "shipit-vscode")
+        #expect(items.map(\.ruleID) == ["npm-cacache", "shipit-vscode"])
         var executor = executor { if case .removing(let path) = $0 { Issue.record("不该删除 \(path)") } }
         executor.treatsAsRealHome = true
         #expect(executor.canCleanForReal)
 
         let rehearsal = try await executor.run(items)
-        #expect(rehearsal.items.map(\.outcome) == [.skipped, .wouldClean, .skipped])
+        #expect(rehearsal.items.map(\.outcome) == [.skipped, .wouldClean])
         #expect(rehearsal.items[0].message == "这一类还没有开放真实清理")
-        func others() -> [String: String] { fake.contents().filter { $0.key.contains("/.npm") || $0.key.contains("ShipIt") || $0.key.contains("-bbb") } }
-        let before = others()
-        #expect(before.count > 8)
-        let report = try await executor.run(items, mode: .real)
-        #expect(report.items.map(\.outcome) == [.skipped, .trashed, .skipped])
-        #expect(others() == before && !exists("\(root)/.2026.11.11-ccc"))
-        for item in [items[0], items[2]] { #expect(try await executor.run([item], mode: .real).items.map(\.outcome) == [.skipped]) }
-        #expect(others() == before)
+        func cache() -> [String: String] { fake.contents().filter { $0.key.contains("/.npm") } }
+        let before = cache()
+        #expect(before.count > 4)
+        #expect(try await executor.run(items, mode: .real).items.map(\.outcome) == [.skipped, .trashed])
+        #expect(try await executor.run([items[0]], mode: .real).items.map(\.outcome) == [.skipped])
+        #expect(cache() == before && !exists(update))
 
         let entry = try #require(try CleanHistory.load(from: fake.home).batches.flatMap(\.entries).first { $0.recovery == .possible })
         #expect(try await executor.restore(entry).items.map(\.outcome) == [.restored])
-        #expect(exists("\(root)/.2026.11.11-ccc/x"))
+        #expect(exists("\(update)/x"))
     }
 
     @Test func realHomeIsRecognized() throws {
@@ -1130,8 +1125,13 @@ import Testing
         #expect(history.damaged.isEmpty && history.entry(first.id)?.canRestore == true && history.entry(second.id)?.canRestore == true)
     }
 
+    private static func plan(_ sequence: Int) -> String { #"{"event":"plan","time":"2027-01-01T00:00:00Z","sequence":\#(sequence)}"# + "\n" }
+
     /// 计划那一行读不懂，就说不清用了几号，不开始；一行都没写完的还没动过手，不影响
-    @Test(arguments: [("坏的一行\n", true), (#"{"event":"plan""#, false), ("", false)]) func unknownNumberStopsNewBatches(_ text: String, stops: Bool) async throws {
+    @Test(arguments: [
+        ("坏的一行\n", true), (#"{"event":"plan""#, false), ("", false),
+        (plan(0), true), (plan(-1), true), (plan(.max), true),
+    ]) func unknownNumberStopsNewBatches(_ text: String, stops: Bool) async throws {
         try fake.directory(Self.logs)
         try fake.text(Self.logs + "/2027-01-01-000000-abcdef01.jsonl", text)
         let items = try await fake.scanner().scan("shipit-vscode").items

@@ -15,8 +15,8 @@ public struct CleanExecutor: Sendable {
     }
 
     /// 真实主目录放行的规则，没放行的连演练都不通过。临时目录里的假数据不受影响。
-    /// 其余的要等两方评审通过、用户同意后才能加进来，直接删除的还要单独验收（方案 6.2）。
-    static let releasedForRealHome: Set<String> = ["cursor-agent-versions"]
+    /// 移入废纸篓的全部放行（用户 2027-01-01 同意）；直接删除无法撤销，要用户单独同意并验收后才能加进来（方案 6.2）。
+    static let releasedForRealHome = Set(RuleCatalog.all.filter { $0.action == .trash }.map(\.id))
 
     public enum StartError: Error, Equatable {
         case notReleased
@@ -37,6 +37,8 @@ public struct CleanExecutor: Sendable {
 
     private let environment: CleanScanner.Environment
     private var home: HomeDirectory { environment.home }
+    /// 当前用户的真实主目录，认不准时当作是。创建时就定下来，执行途中不会改口
+    let isRealHome: Bool
     var onStep: @Sendable (Step) -> Void = { _ in }
     var makeLog: (@Sendable (Date) throws -> any AuditSink)?
     /// 供测试把假主目录当作真实的，只会更严
@@ -44,6 +46,7 @@ public struct CleanExecutor: Sendable {
 
     public init(environment: CleanScanner.Environment) {
         self.environment = environment
+        isRealHome = Self.isRealHome(environment.home)
     }
 
     // MARK: - 清理
@@ -538,8 +541,7 @@ public struct CleanExecutor: Sendable {
         return true
     }
 
-    /// 当前用户的真实主目录。认不准时当作是
-    var isRealHome: Bool {
+    private static func isRealHome(_ home: HomeDirectory) -> Bool {
         guard let entry = getpwuid(getuid()), let real = try? HomeDirectory(path: String(cString: entry.pointee.pw_dir)) else { return true }
         return real.handle.node.id == home.handle.node.id
     }

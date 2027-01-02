@@ -312,10 +312,11 @@ public struct CleanHistory: Sendable {
     }
 
     /// 这份日志用掉的批次号，只看计划那一行：后面坏了也算用过，否则修好之后会撞号。
-    /// 一行都没写完整的还没开始动手，没用过号，为 0；计划读不懂时说不清，为 nil
+    /// 一行都没写完整的还没开始动手，没用过号，为 0；计划读不懂、号不合法时说不清，为 nil
     private static func usedSequence(_ data: Data) -> Int? {
         guard let plan = lines(data).first else { return 0 }
-        return plan?.event == .plan ? plan?.sequence : nil
+        guard plan?.event == .plan, let sequence = plan?.sequence, sequences.contains(sequence) else { return nil }
+        return sequence
     }
 
     /// 还原一批。前后必须完全对得上，有一处矛盾就整份不认：之后会按里面的位置去看磁盘、放回东西
